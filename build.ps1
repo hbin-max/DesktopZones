@@ -12,7 +12,7 @@ if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) {
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $sourceFiles = @(
     'Native.cs', 'Model.cs', 'Overlay.cs', 'Editor.cs',
-    'Program.cs', 'SelfTest.cs', 'DesktopMetrics.cs', 'StartupGuard.cs'
+    'Program.cs', 'SelfTest.cs', 'DesktopMetrics.cs', 'StartupGuard.cs', 'Ui.cs'
 ) | ForEach-Object { Join-Path $source $_ }
 
 $exe = Join-Path $output 'DesktopZones.exe'

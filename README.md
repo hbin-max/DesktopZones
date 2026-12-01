@@ -24,11 +24,12 @@ A crowded desktop makes routine files harder to find. DesktopZones lets you draw
 | **Snap to the icon grid** | Align zone boundaries with the Windows desktop icon grid, or turn snapping off to position them freely. |
 | **Style each zone** | Set the background color, opacity, corner radius, title font, title transparency, and bold setting independently. |
 | **Open settings from the tray** | Double-click the notification-area icon or press **Ctrl+Alt+D**. |
+| **Switch the interface language** | In settings, choose **Follow Windows**, **简体中文**, or **English**. The app remembers your choice and keeps existing zone names. |
 | **Recover at sign-in** | A check can restart DesktopZones if it did not start, then prompts you if recovery fails. |
 
 ## Quick start
 
-Use **Windows 11 x64**, **.NET Framework 4.8 or later**, and PowerShell. The application interface is in Simplified Chinese. Build from the repository root:
+Use **Windows 11 x64**, **.NET Framework 4.8 or later**, and PowerShell. The app follows the Windows display language by default and uses English for display languages other than Chinese. Build from the repository root:
 
 ```powershell
 .\build.ps1
@@ -36,17 +37,17 @@ Use **Windows 11 x64**, **.NET Framework 4.8 or later**, and PowerShell. The app
 
 Run `build\DesktopZones.exe` from a writable location. For regular use, place the executable in a fixed folder first. The layout is saved locally in `data\layout.json` next to the executable.
 
-1. Choose **在桌面上调整** to edit directly on the desktop or arrange zones in the settings preview.
-2. Drag a zone to move it or drag its lower-right corner to resize it. Select **完成调整** when you finish editing on the desktop.
+1. Choose **Edit on desktop** to edit directly on the desktop or arrange zones in the settings preview.
+2. Drag a zone to move it or drag its lower-right corner to resize it. Select **Done** when you finish editing on the desktop.
 3. Arrange your existing icons inside the zones using Windows as usual.
 
 ## Sign-in and exit
 
 The first launch registers two tasks for the current Windows user. The application starts about 10 seconds after sign-in. A separate check runs after about 60 seconds and attempts recovery if needed.
 
-- Clear **登录后自动运行** in settings to turn off both tasks.
-- Use **修复开机启动** after moving the executable. Copies under the same Windows user share the task names. Disable startup in the old copy and quit it before replacing it.
-- Choose **退出程序** in settings or use the tray exit command to end the current session.
+- Clear **Start at sign-in** in settings to turn off both tasks.
+- Use **Repair startup** after moving the executable. Copies under the same Windows user share the task names. Disable startup in the old copy and quit it before replacing it.
+- Choose **Exit** in settings or use the tray exit command to end the current session.
 
 DesktopZones uses the desktop background layer provided by Windows Explorer. Behavior can vary with Windows builds and dynamic wallpaper software.
 
