@@ -1,43 +1,64 @@
-# DesktopZones · Windows 桌面分区
+<h1 align="center">DesktopZones</h1>
 
-DesktopZones 在壁纸与 Windows 桌面图标之间绘制可调整的半透明分区。把图标拖到框内即可在视觉上归类，文件位置仍由 Windows 管理。
+<p align="center"><strong>Give your Windows desktop a place for everything.</strong><br>Arrange existing icons with movable, translucent zones that sit between the wallpaper and the desktop icons.</p>
 
-- 自由增减分区，拖动分区移动，拖右下角调整大小。
-- 可吸附到 Windows 桌面图标网格。标题所占的空间从分区顶边向上延伸。
-- 每个分区可单独设置颜色、背景透明度、圆角，以及标题字体、透明度和粗细。
-- 程序在任务栏通知区域运行，双击托盘图标或按 **Ctrl+Alt+D** 打开设置。
+<p align="center"><a href="#product-walkthrough">Walkthrough</a> · <a href="#what-you-can-do">Features</a> · <a href="#quick-start">Quick start</a> · <a href="#sign-in-and-exit">Sign-in and exit</a> · <a href="#development">Development</a></p>
 
-## 构建与运行
+## Product walkthrough
 
-目标环境为 Windows 11 x64，使用 Windows 上的 .NET Framework 4.8 或更高版本。源码采用 C# 和 WinForms。构建脚本直接使用系统附带的 C# 编译器，无需恢复 NuGet 包。
+https://github.com/user-attachments/assets/4a54acd6-bf72-4d92-afbe-a92784b29b99
 
-在仓库目录打开 PowerShell，运行：
+## Why DesktopZones
+
+A crowded desktop makes routine files harder to find. DesktopZones lets you draw translucent sections, name them, and place your existing desktop icons where you want them. When you move or remove a zone, your icons and files stay where they are.
+
+## What you can do
+
+| Feature | What it does |
+| --- | --- |
+| **Arrange zones** | Add, rename, move, and resize zones on the desktop or in the settings preview. |
+| **Snap to the icon grid** | Align zone boundaries with the Windows desktop icon grid, or turn snapping off to position them freely. |
+| **Style each zone** | Set the background color, opacity, corner radius, title font, title transparency, and bold setting independently. |
+| **Open settings from the tray** | Double-click the notification-area icon or press **Ctrl+Alt+D**. |
+| **Recover at sign-in** | A check can restart DesktopZones if it did not start, then prompts you if recovery fails. |
+
+## Quick start
+
+Use **Windows 11 x64**, **.NET Framework 4.8 or later**, and PowerShell. The application interface is in Simplified Chinese. Build from the repository root:
 
 ```powershell
 .\build.ps1
 ```
 
-构建结果位于 `build\DesktopZones.exe`。如要长期使用，先将程序放到一个可写的固定目录，再运行它。首次运行默认登记当前用户的登录启动任务，程序目录下的 `data` 文件夹用于保存布局和诊断记录。
+Run `build\DesktopZones.exe` from a writable location. For regular use, place the executable in a fixed folder first. The layout is saved locally in `data\layout.json` next to the executable.
 
-打开设置后，可在预览中拖动和缩放分区，或点击 **在桌面上调整**。直接在桌面编辑后，请点击上方的 **完成调整**。移除分区只会移除背景框。
+1. Choose **在桌面上调整** to edit directly on the desktop or arrange zones in the settings preview.
+2. Drag a zone to move it or drag its lower-right corner to resize it. Select **完成调整** when you finish editing on the desktop.
+3. Arrange your existing icons inside the zones using Windows as usual.
 
-## 登录启动与退出
+## Sign-in and exit
 
-- 主程序约在登录后 10 秒启动。独立检查约在 60 秒后运行，若主程序未运行，会先尝试自动启动，仍未恢复才弹窗。
-- 移动程序后，从新位置打开并点击 **修复开机启动**。同一 Windows 账户下的各份程序共用登录任务，换用新版本前先在旧版取消 **登录后自动运行** 并退出。
-- 只想结束当前会话时，在设置或托盘菜单中退出即可。要停止后续开机启动，请先取消 **登录后自动运行**。
-- 绘制依赖 Windows Explorer 提供的桌面背景层。若背景层暂时不可用，程序会等待并重试。不同 Windows 版本和动态壁纸软件的组合可能表现不同。
+The first launch registers two tasks for the current Windows user. The application starts about 10 seconds after sign-in. A separate check runs after about 60 seconds and attempts recovery if needed.
 
-## 自测
+- Clear **登录后自动运行** in settings to turn off both tasks.
+- Use **修复开机启动** after moving the executable. Copies under the same Windows user share the task names. Disable startup in the old copy and quit it before replacing it.
+- Choose **退出程序** in settings or use the tray exit command to end the current session.
+
+DesktopZones uses the desktop background layer provided by Windows Explorer. Behavior can vary with Windows builds and dynamic wallpaper software.
+
+## Development
+
+C#, WinForms, GDI+, and Windows APIs. The build uses the x64 C# compiler shipped with .NET Framework and has no NuGet package restore step.
 
 ```powershell
+.\build.ps1
 $test = Start-Process -FilePath .\build\DesktopZones.exe -ArgumentList '--selftest' -WindowStyle Hidden -Wait -PassThru
 Get-Content .\build\selftest-result.txt
 if ($test.ExitCode -ne 0) { throw 'DesktopZones self-test failed.' }
 ```
 
-自测覆盖布局保存与恢复、网格计算、标题绘制和启动任务定义。测试模式不会登记启动任务。实际桌面挂载及登录后的启动行为需要在目标机器上验证。
+The self-tests cover layout persistence and recovery, grid geometry, title rendering and settings, and task definitions. Self-test mode leaves sign-in tasks alone.
 
-## 许可证
+## License
 
-本仓库的软件源码和配套文档采用 [MIT 许可证](LICENSE)。
+The source code and accompanying documentation in this repository are available under the [MIT License](LICENSE).
