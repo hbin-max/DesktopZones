@@ -9,7 +9,17 @@ namespace DesktopZones {
   internal static void Run(){var log=new StringBuilder();int passed=0;string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"selftest-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
    Action<bool,string> check=delegate(bool ok,string message){if(!ok)throw new Exception("FAIL: "+message);passed++;log.AppendLine("PASS: "+message);};
    try{
-    var z=new Zone{X=double.NaN,Y=-20,W=5,H=double.PositiveInfinity,Alpha=999,R=-5,Name=""};z.Normalize();check(z.X>=0&&z.Y>=0&&z.W<=1&&z.X+z.W<=1&&z.Y+z.H<=1,"invalid and out-of-bounds geometry normalized");check(z.Alpha==220&&z.R==0&&z.Name=="未命名分区","invalid appearance normalized");
+    var z=new Zone{X=double.NaN,Y=-20,W=5,H=double.PositiveInfinity,Alpha=999,R=-5,Name=""};z.Normalize();check(z.X>=0&&z.Y>=0&&z.W<=1&&z.X+z.W<=1&&z.Y+z.H<=1,"invalid and out-of-bounds geometry normalized");check(z.Alpha==220&&z.R==0&&z.Name==Ui.Text("未命名分区","Untitled zone"),"invalid appearance normalized");
+    var languagePath=Path.Combine(root,"language.txt");
+    check(Ui.ReadPreference(languagePath)==Ui.Auto,"missing language preference follows Windows");
+    Ui.WritePreference(languagePath,Ui.English);
+    check(Ui.ReadPreference(languagePath)==Ui.English&&Ui.Resolve(Ui.English,"zh-CN")==Ui.English,"English choice persists and overrides Windows");
+    Ui.WritePreference(languagePath,Ui.Chinese);
+    check(Ui.ReadPreference(languagePath)==Ui.Chinese&&Ui.Resolve(Ui.Chinese,"en-US")==Ui.Chinese,"Chinese choice replaces the previous choice and overrides Windows");
+    Ui.WritePreference(languagePath,Ui.Auto);
+    check(Ui.ReadPreference(languagePath)==Ui.Auto&&Ui.Resolve(Ui.Auto,"zh-CN")==Ui.Chinese&&Ui.Resolve(Ui.Auto,"de-DE")==Ui.English,"automatic language follows Chinese Windows and falls back to English");
+    File.WriteAllText(languagePath,"invalid");
+    check(Ui.ReadPreference(languagePath)==Ui.Auto,"invalid language preference falls back to automatic");
     var s=Screen.PrimaryScreen;var expected=new Rectangle(s.WorkingArea.Width/4,s.WorkingArea.Height/5,s.WorkingArea.Width/3,s.WorkingArea.Height/3);z.FromPixels(expected,s);var actual=z.Pixels(s);check(Math.Abs(actual.X-expected.X)<=1&&Math.Abs(actual.Width-expected.Width)<=1,"pixel/fraction conversion round trip");
     var store=new Store(Path.Combine(root,"layout.json"));var l=Layout.Default();l.Zones[0].Name="中文测试 🌿";store.Save(l);var first=store.Read();check(first.Zones.Count==4&&first.Zones[0].Name=="中文测试 🌿","unicode layout persistence");
     l.Zones[0].Name="已更新";store.Save(l);check(store.Read().Zones[0].Name=="已更新"&&File.Exists(store.FileName+".bak"),"atomic replace with previous backup");

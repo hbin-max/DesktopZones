@@ -20,7 +20,7 @@ namespace DesktopZones {
   Rectangle done,add,settings;
   readonly Dictionary<string,Rectangle> hitRects=new Dictionary<string,Rectangle>();
   internal Overlay(Controller controller,Screen display){
-   app=controller;Display=display;FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;Bounds=display.Bounds;Text="桌面分区背景 · "+display.DeviceName;AutoScaleMode=AutoScaleMode.None;
+   app=controller;Display=display;FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;Bounds=display.Bounds;Text=Ui.Text("桌面分区背景 · ","DesktopZones background · ")+display.DeviceName;AutoScaleMode=AutoScaleMode.None;
    using(var g=CreateGraphics())scale=Math.Max(1,g.DpiX/96f);
   }
   protected override CreateParams CreateParams {get{var p=base.CreateParams;p.ExStyle|=0x80000|0x80|0x08000000|0x20;return p;}}
@@ -29,7 +29,7 @@ namespace DesktopZones {
    Hide();Editing=false;Host=host;Native.SetParent(Handle,IntPtr.Zero);
    int style=Native.GetWindowLong(Handle,-16);Native.SetWindowLong(Handle,-16,(style & unchecked((int)~0x80000000))|0x40000000);
    Native.SetWindowLong(Handle,-20,Native.GetWindowLong(Handle,-20)|0x20|0x08000000|0x80000);
-   Native.SetParent(Handle,host);if(Native.GetParent(Handle)!=host)throw new InvalidOperationException("无法挂载分区到桌面背景层。");
+   Native.SetParent(Handle,host);if(Native.GetParent(Handle)!=host)throw new InvalidOperationException(Ui.Text("无法挂载分区到桌面背景层。","Could not attach zones to the desktop background."));
    Show();Render();
   }
   internal void BeginEdit(){
@@ -44,7 +44,7 @@ namespace DesktopZones {
     using(var g=Graphics.FromImage(b)){
      g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
      hitRects.Clear();foreach(var z in app.Layout.Zones){if(z.ScreenName!=Display.DeviceName)continue;hitRects[z.Id]=DrawZone(g,z,z.Pixels(Display),scale,Editing,z==app.Selected,app.Metrics.TitleFontPixels,app.Metrics.TitleFontName);}
-     if(Editing){int bw=(int)(140*scale),bh=(int)(38*scale),gap=(int)(8*scale),x=(width-3*bw-2*gap)/2,y=(int)(18*scale);done=new Rectangle(x,y,bw,bh);add=new Rectangle(x+bw+gap,y,bw,bh);settings=new Rectangle(x+2*(bw+gap),y,bw,bh);DrawButton(g,done,"✓ 完成调整",scale);DrawButton(g,add,"＋ 新增分区",scale);DrawButton(g,settings,"⚙ 详细设置",scale);}
+     if(Editing){int bw=(int)(140*scale),bh=(int)(38*scale),gap=(int)(8*scale),x=(width-3*bw-2*gap)/2,y=(int)(18*scale);done=new Rectangle(x,y,bw,bh);add=new Rectangle(x+bw+gap,y,bw,bh);settings=new Rectangle(x+2*(bw+gap),y,bw,bh);DrawButton(g,done,Ui.Text("✓ 完成调整","✓ Done"),scale);DrawButton(g,add,Ui.Text("＋ 新增分区","+ Add zone"),scale);DrawButton(g,settings,Ui.Text("⚙ 详细设置","⚙ Settings"),scale);}
     }
     IntPtr screen=Native.GetDC(IntPtr.Zero),dc=Native.CreateCompatibleDC(screen),hb=IntPtr.Zero,old=IntPtr.Zero;
     try{
@@ -52,7 +52,7 @@ namespace DesktopZones {
      var point=new Native.POINT(Display.Bounds.X,Display.Bounds.Y);
      if(!Editing)Native.ScreenToClient(Host,ref point);
      var size=new Native.SIZE(width,height);var origin=new Native.POINT(0,0);var blend=new Native.BLEND{Op=0,Flags=0,Alpha=255,Format=1};
-     if(!Native.UpdateLayeredWindow(Handle,screen,ref point,ref size,dc,ref origin,0,ref blend,2))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),"透明分区绘制失败");
+     if(!Native.UpdateLayeredWindow(Handle,screen,ref point,ref size,dc,ref origin,0,ref blend,2))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),Ui.Text("透明分区绘制失败","Could not draw the translucent zones"));
     }finally{if(old!=IntPtr.Zero)Native.SelectObject(dc,old);if(hb!=IntPtr.Zero)Native.DeleteObject(hb);Native.DeleteDC(dc);Native.ReleaseDC(IntPtr.Zero,screen);}
    }
   }

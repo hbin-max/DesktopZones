@@ -26,7 +26,7 @@ namespace DesktopZones {
    W=Math.Max(.06,Math.Min(1,W));H=Math.Max(.06,Math.Min(1,H));X=Math.Max(0,Math.Min(1-W,X));Y=Math.Max(0,Math.Min(1-H,Y));
    Alpha=Clamp(Alpha,15,220);R=Clamp(R,0,255);G=Clamp(G,0,255);B=Clamp(B,0,255);TextR=Clamp(TextR,0,255);TextG=Clamp(TextG,0,255);TextB=Clamp(TextB,0,255);Radius=Clamp(Radius,0,80);
    TitleAlpha=Clamp(TitleAlpha,0,255);if(string.IsNullOrWhiteSpace(TitleFont))TitleFont="黑体";
-   if(string.IsNullOrWhiteSpace(Name))Name="未命名分区";if(Name.Length>60)Name=Name.Substring(0,60);
+   if(string.IsNullOrWhiteSpace(Name))Name=Ui.Text("未命名分区","Untitled zone");if(Name.Length>60)Name=Name.Substring(0,60);
    if(string.IsNullOrWhiteSpace(Id))Id=Guid.NewGuid().ToString("N");
   }
   static double Valid(double n,double fallback){return double.IsNaN(n)||double.IsInfinity(n)?fallback:n;}
@@ -41,14 +41,14 @@ namespace DesktopZones {
   [DataMember] public bool SnapToGrid=true;
   [OnDeserializing] void Defaults(StreamingContext context){SnapToGrid=true;}
   public void Normalize(){
-   if(Zones==null)Zones=new List<Zone>();if(Zones.Count>200)throw new InvalidDataException("配置分区超过 200 个，请检查配置文件。");
+   if(Zones==null)Zones=new List<Zone>();if(Zones.Count>200)throw new InvalidDataException(Ui.Text("配置分区超过 200 个，请检查配置文件。","The layout contains more than 200 zones."));
    Zones=Zones.Where(z=>z!=null).ToList();foreach(var z in Zones){z.Normalize();if(!Screen.AllScreens.Any(s=>s.DeviceName==z.ScreenName))z.ScreenName=Screen.PrimaryScreen.DeviceName;}
   }
   internal static Layout Default(){var l=new Layout();string s=Screen.PrimaryScreen.DeviceName;
-   l.Zones.Add(new Zone{Name="常用文件",ScreenName=s,X=.25,Y=.13,W=.22,H=.69});
-   l.Zones.Add(new Zone{Name="重要文件",ScreenName=s,X=.7,Y=.13,W=.26,H=.32});
-   l.Zones.Add(new Zone{Name="临时文件",ScreenName=s,X=.49,Y=.5,W=.19,H=.32});
-   l.Zones.Add(new Zone{Name="正在进行",ScreenName=s,X=.7,Y=.5,W=.26,H=.32});return l;}
+   l.Zones.Add(new Zone{Name=Ui.Text("常用文件","Frequently used"),ScreenName=s,X=.25,Y=.13,W=.22,H=.69});
+   l.Zones.Add(new Zone{Name=Ui.Text("重要文件","Important files"),ScreenName=s,X=.7,Y=.13,W=.26,H=.32});
+   l.Zones.Add(new Zone{Name=Ui.Text("临时文件","Temporary files"),ScreenName=s,X=.49,Y=.5,W=.19,H=.32});
+   l.Zones.Add(new Zone{Name=Ui.Text("正在进行","In progress"),ScreenName=s,X=.7,Y=.5,W=.26,H=.32});return l;}
  }
  internal class Store {
   internal readonly string FileName;
@@ -57,11 +57,11 @@ namespace DesktopZones {
   internal Layout Read(){
    if(!File.Exists(FileName))return Layout.Default();
    try{return ReadFile(FileName);}catch(Exception e){
-    if(File.Exists(FileName+".bak")){try{var l=ReadFile(FileName+".bak");Warning="布局文件读取失败，已恢复上一份备份。";return l;}catch{}}
-    Warning="布局文件读取失败，已显示默认布局。损坏文件保留在原处。\n"+e.Message;return Layout.Default();
+    if(File.Exists(FileName+".bak")){try{var l=ReadFile(FileName+".bak");Warning=Ui.Text("布局文件读取失败，已恢复上一份备份。","Could not read the layout. The previous backup was restored.");return l;}catch{}}
+    Warning=Ui.Text("布局文件读取失败，已显示默认布局。损坏文件保留在原处。\n","Could not read the layout. The default layout is shown. The damaged file was kept.\n")+e.Message;return Layout.Default();
    }
   }
-  internal static Layout ReadFile(string path){using(var f=File.OpenRead(path)){var l=(Layout)new DataContractJsonSerializer(typeof(Layout)).ReadObject(f);if(l==null || l.Version!=1)throw new InvalidDataException("不支持的布局格式");l.Normalize();return l;}}
+  internal static Layout ReadFile(string path){using(var f=File.OpenRead(path)){var l=(Layout)new DataContractJsonSerializer(typeof(Layout)).ReadObject(f);if(l==null || l.Version!=1)throw new InvalidDataException(Ui.Text("不支持的布局格式","Unsupported layout format"));l.Normalize();return l;}}
   internal void Save(Layout l){
    l.Normalize();Directory.CreateDirectory(Path.GetDirectoryName(Path.GetFullPath(FileName)));string temp=FileName+".tmp";
    using(var f=new FileStream(temp,FileMode.Create,FileAccess.Write,FileShare.None)){new DataContractJsonSerializer(typeof(Layout)).WriteObject(f,l);f.Flush(true);}

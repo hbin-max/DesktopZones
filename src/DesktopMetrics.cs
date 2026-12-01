@@ -28,21 +28,33 @@ namespace DesktopZones {
   internal string TitleFontName="SimHei";
   internal string FontName="Microsoft YaHei UI";
   internal bool GridAvailable;
-  internal string Status;
+  string statusChinese="桌面尚未就绪，正在等待重试";
+  string statusEnglish="Waiting for the desktop. Retrying shortly.";
+  internal string Status {get{
+   if(GridAvailable)return Ui.Format("已校准 {0} 个图标，网格 {1} × {2} px；标题 {3} px",
+    "Calibrated {0} icons. Grid {1} × {2} px, title {3} px.",Positions.Count,StepX,StepY,TitleFontPixels);
+   return Ui.Text(statusChinese,statusEnglish);
+  }}
+  DesktopMetrics Unavailable(string chinese,string english){
+   statusChinese=chinese;
+   statusEnglish=english;
+   return this;
+  }
   internal string Calibration;
   internal readonly List<Point> Positions=new List<Point>();
   internal readonly List<Rectangle> ItemBounds=new List<Rectangle>();
   internal int RowGap;
   internal static DesktopMetrics Read(){
    var m=new DesktopMetrics();Native.FindHost(false);var def=Native.FindWindowEx(Native.IconHost,IntPtr.Zero,"SHELLDLL_DefView",null);var view=Native.FindWindowEx(def,IntPtr.Zero,"SysListView32",null);
-   if(view==IntPtr.Zero){m.Status="无法读取桌面网格；暂不吸附";return m;}
+   if(view==IntPtr.Zero)return m.Unavailable("无法读取桌面网格；暂不吸附","Desktop grid unavailable. Snapping paused.");
    uint dpi=GetDpiForWindow(view);if(dpi<96)dpi=96;
    var lf=new LOGFONT();if(SystemParametersInfoForDpi(0x001F,(uint)Marshal.SizeOf(typeof(LOGFONT)),ref lf,0,dpi)){m.IconFontPixels=Math.Abs(lf.Height);m.FontName=lf.FaceName;}
    m.TitleFontPixels=m.IconFontPixels+2;
    IntPtr packed;
-   if(Native.SendMessageTimeout(view,0x1033,IntPtr.Zero,IntPtr.Zero,2,400,out packed)==IntPtr.Zero){m.Status="读取网格超时；暂不吸附";return m;}
+   if(Native.SendMessageTimeout(view,0x1033,IntPtr.Zero,IntPtr.Zero,2,400,out packed)==IntPtr.Zero)
+    return m.Unavailable("读取网格超时；暂不吸附","Reading the desktop grid timed out. Snapping paused.");
    long bits=packed.ToInt64();m.StepX=(int)(bits&0xffff);m.StepY=(int)((bits>>16)&0xffff);
-   if(m.StepX<20||m.StepY<20){m.Status="网格数据不可用；暂不吸附";return m;}
+   if(m.StepX<20||m.StepY<20)return m.Unavailable("网格数据不可用；暂不吸附","Grid spacing unavailable. Snapping paused.");
    Native.RECT vr;Native.GetWindowRect(view,out vr);m.Origin=new Point(vr.L,vr.T);
    // Read both the anchor and full icon+label bounds. The anchor is NOT the
    // cell boundary (on this desktop it is 17 px to the right of that boundary).
@@ -59,12 +71,13 @@ namespace DesktopZones {
     if(bounds.Width<1||bounds.Height<1)continue;m.Positions.Add(position);m.ItemBounds.Add(bounds);
    }}}}
    finally{if(memory!=IntPtr.Zero&&completed)VirtualFreeEx(process,memory,UIntPtr.Zero,0x8000);if(process!=IntPtr.Zero)CloseHandle(process);}
-   if(m.Positions.Count<2){m.Status="无法校准图标格子边界；暂不吸附";return m;}
+   if(m.Positions.Count<2)return m.Unavailable("无法校准图标格子边界；暂不吸附","Not enough icons to calibrate the grid. Snapping paused.");
    m.StepX=MeasuredPitch(m.Positions.Select(p=>p.X),m.StepX);m.StepY=MeasuredPitch(m.Positions.Select(p=>p.Y),m.StepY);
    m.Origin=BoundaryOrigin(m.Positions,m.ItemBounds,new Size(m.StepX,m.StepY),out m.RowGap);
    m.Calibration="sampleCount="+m.Positions.Count+" boundaryOrigin="+m.Origin+" rowGap="+m.RowGap+Environment.NewLine+string.Join(Environment.NewLine,m.Positions.Select((p,i)=>"item "+i+" anchor="+p+" bounds="+m.ItemBounds[i]));
-   if(m.RowGap<8){m.Status="图标行之间没有足够间隙，暂不自动吸附";return m;}
-   m.GridAvailable=true;m.Status="已校准 "+m.Positions.Count+" 个图标，网格 "+m.StepX+" × "+m.StepY+" px；标题 "+m.TitleFontPixels+" px";return m;
+   if(m.RowGap<8)return m.Unavailable("图标行之间没有足够间隙，暂不自动吸附","Not enough space between icon rows. Snapping paused.");
+   m.GridAvailable=true;
+   return m;
   }
   static int Mod(int n,int d){return (n%d+d)%d;}
   static int Mode(IEnumerable<int> values){return values.GroupBy(n=>n).OrderByDescending(g=>g.Count()).ThenBy(g=>g.Key).First().Key;}
