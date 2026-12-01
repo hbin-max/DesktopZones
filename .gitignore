@@ -1,0 +1,37 @@
+# Build results and local IDE settings
+/build*/
+bin/
+obj/
+.vs/
+.vscode/
+*.user
+*.suo
+*.exe
+*.dll
+*.pdb
+*.zip
+
+# Desktop layouts, logs, screenshots and task exports
+data/
+backup-*/
+selftest-*/
+*.log
+*.bak
+layout*.json
+startup-*-task.xml
+desktop-*.png
+desktop-*.json
+desktop-*.txt
+startup-error.txt
+selftest-result.txt
+metrics.txt
+
+# Local configuration and credentials
+.env
+.env.*
+*.pem
+*.key
+*.pfx
+*.p12
+Thumbs.db
+Desktop.ini
