@@ -1,5 +1,7 @@
 <h1 align="center">DesktopZones</h1>
 
+<p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
+
 <p align="center"><strong>Give your Windows desktop a place for everything.</strong><br>Arrange existing icons with movable, translucent zones that sit between the wallpaper and the desktop icons.</p>
 
 <p align="center"><a href="#product-walkthrough">Walkthrough</a> · <a href="#what-you-can-do">Features</a> · <a href="#quick-start">Quick start</a> · <a href="#sign-in-and-exit">Sign-in and exit</a> · <a href="#development">Development</a></p>
@@ -7,6 +9,8 @@
 ## Product walkthrough
 
 https://github.com/user-attachments/assets/4a54acd6-bf72-4d92-afbe-a92784b29b99
+
+The walkthrough shows the Simplified Chinese interface.
 
 ## Why DesktopZones
 
