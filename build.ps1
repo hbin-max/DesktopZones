@@ -11,7 +11,7 @@ if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) {
 
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $sourceFiles = @(
-    'Native.cs', 'Model.cs', 'Overlay.cs', 'Editor.cs',
+    'Native.cs', 'Model.cs', 'Effects.cs', 'TaskbarManager.cs', 'IosControls.cs', 'Overlay.cs', 'Editor.cs',
     'Program.cs', 'SelfTest.cs', 'DesktopMetrics.cs', 'StartupGuard.cs', 'Ui.cs'
 ) | ForEach-Object { Join-Path $source $_ }
 
@@ -21,6 +21,7 @@ $compilerArgs = @(
     '/codepage:65001', '/utf8output',
     '/reference:System.Drawing.dll', '/reference:System.Windows.Forms.dll',
     '/reference:System.Runtime.Serialization.dll', '/reference:System.Core.dll',
+    '/reference:System.IO.Compression.dll', '/reference:System.IO.Compression.FileSystem.dll',
     '/reference:Microsoft.CSharp.dll',
     ('/win32manifest:' + (Join-Path $source 'app.manifest')),
     ('/out:' + $exe)

@@ -31,10 +31,10 @@ namespace DesktopZones {
   string statusChinese="桌面尚未就绪，正在等待重试";
   string statusEnglish="Waiting for the desktop. Retrying shortly.";
   internal string Status {get{
-   if(GridAvailable)return Ui.Format("已校准 {0} 个图标，网格 {1} × {2} px；标题 {3} px",
-    "Calibrated {0} icons. Grid {1} × {2} px, title {3} px.",Positions.Count,StepX,StepY,TitleFontPixels);
+   if(GridAvailable)return Ui.Text("网格对齐可用","Grid snap ready");
    return Ui.Text(statusChinese,statusEnglish);
   }}
+  internal int IconCount;
   DesktopMetrics Unavailable(string chinese,string english){
    statusChinese=chinese;
    statusEnglish=english;
@@ -74,8 +74,10 @@ namespace DesktopZones {
    if(m.Positions.Count<2)return m.Unavailable("无法校准图标格子边界；暂不吸附","Not enough icons to calibrate the grid. Snapping paused.");
    m.StepX=MeasuredPitch(m.Positions.Select(p=>p.X),m.StepX);m.StepY=MeasuredPitch(m.Positions.Select(p=>p.Y),m.StepY);
    m.Origin=BoundaryOrigin(m.Positions,m.ItemBounds,new Size(m.StepX,m.StepY),out m.RowGap);
-   m.Calibration="sampleCount="+m.Positions.Count+" boundaryOrigin="+m.Origin+" rowGap="+m.RowGap+Environment.NewLine+string.Join(Environment.NewLine,m.Positions.Select((p,i)=>"item "+i+" anchor="+p+" bounds="+m.ItemBounds[i]));
-   if(m.RowGap<8)return m.Unavailable("图标行之间没有足够间隙，暂不自动吸附","Not enough space between icon rows. Snapping paused.");
+   m.IconCount=m.Positions.Count;
+   m.Calibration="sampleCount="+m.IconCount+" boundaryOrigin="+m.Origin+" rowGap="+m.RowGap;
+   m.Positions.Clear();m.ItemBounds.Clear();
+   if(m.RowGap<8)return m.Unavailable("图标行间隙不足，暂不吸附","Not enough space between icon rows.");
    m.GridAvailable=true;
    return m;
   }

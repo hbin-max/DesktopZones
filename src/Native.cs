@@ -37,6 +37,77 @@ namespace DesktopZones {
   [DllImport("user32.dll",SetLastError=true)] internal static extern IntPtr SendMessageTimeout(IntPtr w,uint msg,IntPtr wp,IntPtr lp,uint flags,uint timeout,out IntPtr result);
   [DllImport("user32.dll")] internal static extern bool SetProcessDPIAware();
   [DllImport("user32.dll")] internal static extern bool SetProcessDpiAwarenessContext(IntPtr ctx);
+  [DllImport("user32.dll")] static extern uint GetDpiForWindow(IntPtr hwnd);
+  internal static float WindowDpiScale(IntPtr hwnd){
+   try{
+    if(hwnd!=IntPtr.Zero){uint d=GetDpiForWindow(hwnd);if(d>=96)return d/96f;}
+   }catch{}
+   return 1f;
+  }
+  [DllImport("kernel32.dll")] static extern IntPtr GetCurrentProcess();
+  [DllImport("kernel32.dll",SetLastError=true)] static extern bool SetProcessWorkingSetSize(IntPtr process,IntPtr minSize,IntPtr maxSize);
+  [DllImport("psapi.dll",SetLastError=true)] static extern bool EmptyWorkingSet(IntPtr hProcess);
+  [DllImport("dwmapi.dll")] static extern int DwmSetWindowAttribute(IntPtr hwnd,int attr,ref int attrValue,int attrSize);
+  [StructLayout(LayoutKind.Sequential)] internal struct MARGINS { public int L,R,T,B; }
+  [DllImport("dwmapi.dll")] internal static extern int DwmExtendFrameIntoClientArea(IntPtr hwnd,ref MARGINS margins);
+  [StructLayout(LayoutKind.Sequential)] struct AccentPolicy { public int AccentState; public uint AccentFlags; public uint GradientColor; public int AnimationId; }
+  [StructLayout(LayoutKind.Sequential)] struct WindowCompositionAttribData { public int Attribute; public IntPtr Data; public int SizeOfData; }
+  [DllImport("user32.dll")] static extern int SetWindowCompositionAttribute(IntPtr hwnd,ref WindowCompositionAttribData data);
+  [DllImport("gdi32.dll")] internal static extern IntPtr CreateRoundRectRgn(int x1,int y1,int x2,int y2,int cx,int cy);
+  [DllImport("user32.dll")] internal static extern int SetWindowRgn(IntPtr hWnd,IntPtr hRgn,bool bRedraw);
+  internal static void ApplyAccentBackdrop(IntPtr hwnd,int accentState,Color tint,int alpha){
+   try{
+    int a=Math.Max(0,Math.Min(255,alpha));
+    if(accentState==4&&a<1)a=1; // DWM Acrylic requires non-zero alpha
+    uint abgr=(uint)((a<<24)|(tint.B<<16)|(tint.G<<8)|tint.R);
+    var pol=new AccentPolicy{AccentState=accentState,AccentFlags=(accentState==4?0u:2u),GradientColor=abgr,AnimationId=0};
+    int sz=Marshal.SizeOf(pol);
+    IntPtr ptr=Marshal.AllocHGlobal(sz);
+    try{
+     Marshal.StructureToPtr(pol,ptr,false);
+     var data=new WindowCompositionAttribData{Attribute=19,Data=ptr,SizeOfData=sz}; // WCA_ACCENT_POLICY = 19
+     SetWindowCompositionAttribute(hwnd,ref data);
+    }finally{Marshal.FreeHGlobal(ptr);}
+   }catch{}
+  }
+  internal static void ExtendGlassFrame(IntPtr hwnd){
+   try{
+    var m=new MARGINS{L=-1,R=-1,T=-1,B=-1};
+    DwmExtendFrameIntoClientArea(hwnd,ref m);
+   }catch{}
+  }
+  [DllImport("user32.dll")] internal static extern bool ReleaseCapture();
+  [DllImport("user32.dll")] internal static extern IntPtr SendMessage(IntPtr hWnd,int msg,IntPtr wParam,IntPtr lParam);
+  [DllImport("user32.dll")] internal static extern bool PrintWindow(IntPtr hwnd,IntPtr hdcBlt,uint nFlags);
+  [DllImport("user32.dll")] internal static extern IntPtr GetWindowDC(IntPtr hWnd);
+  [DllImport("gdi32.dll")] internal static extern bool BitBlt(IntPtr hdcDest,int xDest,int yDest,int w,int h,IntPtr hdcSrc,int xSrc,int ySrc,int rop);
+  [DllImport("user32.dll")] internal static extern uint GetWindowThreadProcessId(IntPtr hWnd,out uint processId);
+  [DllImport("user32.dll")] internal static extern bool EnumChildWindows(IntPtr hWndParent,EnumProc lpEnumFunc,IntPtr lParam);
+  internal static void ApplyRoundedWindow(IntPtr hwnd,bool rounded=true){
+   try{
+    int round=rounded?2:1; // DWMWCP_ROUND : DWMWCP_DONOTROUND
+    DwmSetWindowAttribute(hwnd,33,ref round,4);
+   }catch{}
+  }
+  internal static void ApplyWindowBackdrop(IntPtr hwnd,string mode){
+   try{
+    int val=1; // DWMSBT_NONE
+    if(string.Equals(mode,"mica",StringComparison.OrdinalIgnoreCase))val=2;
+    else if(string.Equals(mode,"acrylic",StringComparison.OrdinalIgnoreCase))val=3;
+    DwmSetWindowAttribute(hwnd,38,ref val,4);
+   }catch{}
+  }
+  internal static void TrimMemory(){
+   try{
+    System.Runtime.GCSettings.LargeObjectHeapCompactionMode=System.Runtime.GCLargeObjectHeapCompactionMode.CompactOnce;
+    GC.Collect(GC.MaxGeneration,GCCollectionMode.Forced,true);
+    GC.WaitForPendingFinalizers();
+    GC.Collect(GC.MaxGeneration,GCCollectionMode.Forced,true);
+    var proc=GetCurrentProcess();
+    EmptyWorkingSet(proc);
+    SetProcessWorkingSetSize(proc,new IntPtr(-1),new IntPtr(-1));
+   }catch{}
+  }
   internal static string Class(IntPtr w){var s=new StringBuilder(256);GetClassName(w,s,256);return s.ToString();}
   internal static IntPtr IconHost;
   internal static IntPtr FindHost(bool request){
@@ -58,6 +129,66 @@ namespace DesktopZones {
    return IntPtr.Zero;
   }
   internal static string Describe(IntPtr w){RECT r;GetWindowRect(w,out r);return "hwnd="+w+" class="+Class(w)+" parent="+GetParent(w)+" bounds="+r.Rect+" style="+GetWindowLong(w,-16).ToString("X8")+" ex="+GetWindowLong(w,-20).ToString("X8");}
+  [DllImport("user32.dll")] internal static extern bool ShowWindow(IntPtr hWnd,int nCmdShow);
+  [DllImport("user32.dll")] internal static extern bool InvalidateRect(IntPtr hWnd,IntPtr lpRect,bool bErase);
+  internal static IntPtr FindDesktopListView(){
+   IntPtr defView=IntPtr.Zero;
+   Action<IntPtr> scanRoot=delegate(IntPtr root){
+    if(root==IntPtr.Zero||defView!=IntPtr.Zero)return;
+    IntPtr direct=FindWindowEx(root,IntPtr.Zero,"SHELLDLL_DefView",null);
+    if(direct!=IntPtr.Zero){defView=direct;return;}
+    EnumChildWindows(root,delegate(IntPtr ch,IntPtr p){
+     if(Class(ch)=="SHELLDLL_DefView"){defView=ch;return false;}
+     return true;
+    },IntPtr.Zero);
+   };
+   scanRoot(FindWindow("Progman",null));
+   if(defView==IntPtr.Zero){
+    EnumWindows(delegate(IntPtr w,IntPtr p){
+     string cls=Class(w);
+     if(cls=="WorkerW"||cls=="Progman")scanRoot(w);
+     return defView==IntPtr.Zero;
+    },IntPtr.Zero);
+   }
+   if(defView==IntPtr.Zero)return IntPtr.Zero;
+   IntPtr lv=FindWindowEx(defView,IntPtr.Zero,"SysListView32",null);
+   return lv!=IntPtr.Zero?lv:defView;
+  }
+  internal static bool AreDesktopIconsVisible(){
+   IntPtr lv=FindDesktopListView();
+   return lv!=IntPtr.Zero&&IsWindowVisible(lv);
+  }
+  internal static bool SetDesktopIconsVisible(bool visible){
+   IntPtr lv=FindDesktopListView();
+   if(lv==IntPtr.Zero)return false;
+   ShowWindow(lv,visible?5:0);
+   InvalidateRect(lv,IntPtr.Zero,true);
+   return true;
+  }
+  internal static System.Collections.Generic.List<IntPtr> FindTaskbars(){
+   var list=new System.Collections.Generic.List<IntPtr>();
+   IntPtr mainTb=FindWindow("Shell_TrayWnd",null);
+   if(mainTb!=IntPtr.Zero)list.Add(mainTb);
+   EnumWindows(delegate(IntPtr w,IntPtr p){
+    if(Class(w)=="Shell_SecondaryTrayWnd"&&!list.Contains(w))list.Add(w);
+    return true;
+   },IntPtr.Zero);
+   return list;
+  }
+  internal static bool AreTaskbarsVisible(){
+   foreach(var h in FindTaskbars())if(IsWindowVisible(h))return true;
+   return false;
+  }
+  internal static bool SetTaskbarsVisible(bool visible){
+   var bars=FindTaskbars();
+   if(bars.Count==0)return false;
+   bool ok=false;
+   foreach(var h in bars){
+    if(ShowWindow(h,visible?5:0)||visible)ok=true;
+    if(visible)InvalidateRect(h,IntPtr.Zero,true);
+   }
+   return ok;
+  }
   internal static void ShowDesktop(){
    Type t=Type.GetTypeFromProgID("Shell.Application");object shell=null;
    try{shell=Activator.CreateInstance(t);t.InvokeMember("MinimizeAll",System.Reflection.BindingFlags.InvokeMethod,null,shell,null);}

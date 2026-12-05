@@ -10,6 +10,12 @@ obj/
 *.dll
 *.pdb
 *.zip
+/tools/TranslucentTB/
+promo/.bin/
+promo/.showreel-progress/
+promo/qa/
+promo/shots/
+promo/node_modules/
 
 # Desktop layouts, logs, screenshots and task exports
 data/
