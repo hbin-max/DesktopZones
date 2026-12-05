@@ -10,9 +10,9 @@
 
 https://github.com/user-attachments/assets/cca78371-107e-4f09-809f-2e8834ae2995
 
-- **70 秒高清产品实操宣传片**：[点击查看 / 下载 MP4（1920×1080 · 30fps）](promo/out/final.mp4)
-- **4K 风格化封面原图**：[poster.png（3840×2160）](promo/out/poster.png)
-- **宣传片工程源码与素材**：全部可复现源码、桌面渲染器与音画资产位于 [promo/](promo/) 目录。
+- **70 秒高清产品实操宣传片**：[点击查看 / 下载 MP4（1920×1080 · 30fps）](https://github.com/hbin-max/DesktopZones/blob/9a6cc35cc6add22a191a1597eff20847c96185b7/promo/out/final.mp4)
+- **4K 风格化封面原图**：[poster.png（3840×2160）](https://github.com/hbin-max/DesktopZones/blob/9a6cc35cc6add22a191a1597eff20847c96185b7/promo/out/poster.png)
+- **宣传片工程源码与素材**：宣传片源码、渲染器与音画素材可在[历史版本的 promo 目录](https://github.com/hbin-max/DesktopZones/tree/9a6cc35cc6add22a191a1597eff20847c96185b7/promo/)查看。
 
 ## 为什么做 DesktopZones
 
@@ -108,13 +108,6 @@ https://github.com/user-attachments/assets/cca78371-107e-4f09-809f-2e8834ae2995
 ```text
 DesktopZones/
 ├── src/               # 核心 C# 源码（WinForms / GDI+ / Win32 API / 78 项自检）
-├── promo/             # 70 秒宣传视频源码、音画素材、字体、4K 封面与 MP4 成品
-│   ├── out/           # final.mp4 (1080p 30fps) & poster.png (4K 3840×2160)
-│   ├── assets/        # 壁纸与脱敏产品界面截图素材
-│   ├── audio/         # 合成配乐音轨
-│   ├── fonts/         # 宣传片排版字体
-│   ├── desktop_renderer.js / scenes.js / motion.js / timeline.js / index.html
-│   └── build.sh       # 宣传片可复现构建脚本
 ├── build.ps1          # 一键编译脚本（无 NuGet 依赖）
 ├── README.md          # 英文说明文档
 ├── README.zh-CN.md    # 简体中文说明文档

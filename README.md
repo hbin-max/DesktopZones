@@ -10,9 +10,9 @@
 
 https://github.com/user-attachments/assets/cca78371-107e-4f09-809f-2e8834ae2995
 
-- **70-second Product Walkthrough Film**: [View / Download MP4 (1920×1080 · 30fps)](promo/out/final.mp4)
-- **4K Stylized Cover Image**: [poster.png (3840×2160)](promo/out/poster.png)
-- **Promo Source & Assets**: All deterministic motion source files, canvas desktop renderer, audio, fonts, and UI assets live under [promo/](promo/).
+- **70-second Product Walkthrough Film**: [View / Download MP4 (1920×1080 · 30fps)](https://github.com/hbin-max/DesktopZones/blob/9a6cc35cc6add22a191a1597eff20847c96185b7/promo/out/final.mp4)
+- **4K Stylized Cover Image**: [poster.png (3840×2160)](https://github.com/hbin-max/DesktopZones/blob/9a6cc35cc6add22a191a1597eff20847c96185b7/promo/out/poster.png)
+- **Promo Source & Assets**: The motion source and assets are available in the [archived promo directory](https://github.com/hbin-max/DesktopZones/tree/9a6cc35cc6add22a191a1597eff20847c96185b7/promo/).
 
 ## Why DesktopZones
 
@@ -106,13 +106,6 @@ You can trigger automatic portable download from Settings, or download the Windo
 ```text
 DesktopZones/
 ├── src/               # Core C# source (WinForms / GDI+ / Win32 APIs / 78 self-tests)
-├── promo/             # 70s showcase film source, audio, fonts, 4K cover & final MP4
-│   ├── out/           # final.mp4 (1080p 30fps) & poster.png (4K 3840×2160)
-│   ├── assets/        # Wallpaper and anonymized UI assets
-│   ├── audio/         # Synthesized music soundtrack
-│   ├── fonts/         # Typography used in the showcase film
-│   ├── desktop_renderer.js / scenes.js / motion.js / timeline.js / index.html
-│   └── build.sh       # Reproducible showcase build script
 ├── build.ps1          # One-command build script (zero NuGet dependencies)
 ├── README.md          # English documentation
 ├── README.zh-CN.md    # Simplified Chinese documentation
