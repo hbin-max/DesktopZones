@@ -2,6 +2,8 @@
 
 <p align="center"><strong>English</strong> · <a href="README.zh-CN.md">简体中文</a></p>
 
+<p align="center"><a href="https://github.com/hbin-max/DesktopZones/releases/latest/download/DesktopZones-Windows-x64.zip"><strong>Download DesktopZones for Windows x64</strong></a></p>
+
 <p align="center"><strong>Give your Windows desktop clarity, depth, and order.</strong><br>Draw interactive optical-glass zones between your wallpaper and real desktop icons, complete with custom materials, integrated taskbar transparency, global hotkeys, and a tiny background footprint.</p>
 
 <p align="center"><a href="#product-walkthrough">Walkthrough</a> · <a href="#why-desktopzones">Why DesktopZones</a> · <a href="#what-you-can-do">Features</a> · <a href="#zone-styles-and-taskbar-control">Styles &amp; Taskbar</a> · <a href="#global-shortcuts">Shortcuts</a> · <a href="#quick-start">Quick start</a> · <a href="#sign-in-backup-and-exit">Sign-in &amp; Backup</a> · <a href="#development">Development</a></p>
@@ -69,6 +71,10 @@ All 6 global shortcuts can be customized in **Shortcuts** with conflict detectio
 > Inside Settings, **Ctrl+Z** undoes edits, **Ctrl+Y / Ctrl+Shift+Z** redoes edits, and **F11** toggles fullscreen.
 
 ## Quick start
+
+Download the [Windows x64 ZIP](https://github.com/hbin-max/DesktopZones/releases/latest/download/DesktopZones-Windows-x64.zip), extract it, and run `DesktopZones-Setup.exe`. Setup installs for the current user and adds DesktopZones to the Start menu. To uninstall, use **Settings → Apps → Installed apps**. Uninstalling preserves your local layouts and preferences.
+
+If you already run a copy from another directory, turn off sign-in startup in that copy and exit it before opening the installed version. To build from source, follow the steps below.
 
 Tested on **Windows 11 x64**, **.NET Framework 4.8 or later**, and PowerShell. The UI follows Windows display language by default (`简体中文` for Chinese systems, `English` otherwise). Build from the repository root (`app\`):
 

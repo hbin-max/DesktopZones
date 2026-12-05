@@ -2,6 +2,8 @@
 
 <p align="center"><a href="README.md">English</a> · <strong>简体中文</strong></p>
 
+<p align="center"><a href="https://github.com/hbin-max/DesktopZones/releases/latest/download/DesktopZones-Windows-x64.zip"><strong>下载 DesktopZones Windows x64 安装包</strong></a></p>
+
 <p align="center"><strong>给 Windows 桌面划出清晰的秩序与质感。</strong><br>在壁纸与桌面图标之间建立轻量的可交互玻璃分区，搭配可自定义外观、内置任务栏透明控制、全局快捷键与低内存常驻体验。</p>
 
 <p align="center"><a href="#产品演示">产品演示</a> · <a href="#为什么做-desktopzones">设计理念</a> · <a href="#主要功能">主要功能</a> · <a href="#视觉材质与任务栏控制">材质与任务栏</a> · <a href="#全局快捷键">快捷键</a> · <a href="#快速开始">快速开始</a> · <a href="#自动启动备份与退出">启动与备份</a> · <a href="#开发与自检">开发与自检</a></p>
@@ -69,6 +71,10 @@ https://github.com/user-attachments/assets/cca78371-107e-4f09-809f-2e8834ae2995
 > 设置窗口内还支持 **Ctrl + Z** 撤销、**Ctrl + Y / Ctrl + Shift + Z** 重做，以及 **F11** 切换全屏。
 
 ## 快速开始
+
+下载 [Windows x64 ZIP](https://github.com/hbin-max/DesktopZones/releases/latest/download/DesktopZones-Windows-x64.zip)，解压后双击 `DesktopZones-Setup.exe`。安装程序会为当前 Windows 用户安装应用并添加开始菜单入口。可在 **设置 → 应用 → 已安装的应用** 中卸载。卸载后保留本地分区布局与偏好。
+
+如果正在使用其他目录里的版本，先在旧版中关闭登录自启并退出，再打开安装版。需要从源码构建时，按下方步骤操作。
 
 运行与构建环境要求：**Windows 10 / Windows 11 x64**、**.NET Framework 4.8 或更高版本**、PowerShell。软件默认跟随系统显示语言（中文系统显示简体中文，其他语言显示英文）。
 
