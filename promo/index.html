@@ -1,0 +1,174 @@
+<!DOCTYPE html>
+<html lang="zh-CN">
+<head>
+<meta charset="UTF-8" />
+<meta name="viewport" content="width=device-width, initial-scale=1.0" />
+<link rel="icon" href="data:," />
+<title>DesktopZones 70s Promo — Comic Pop & Real Ops</title>
+<style>
+  @font-face { font-family: 'AlibabaPuHuiTi'; src: url('./fonts/AlibabaRegular.ttf'); font-weight: 400; }
+  @font-face { font-family: 'AlibabaPuHuiTi'; src: url('./fonts/AlibabaBold.ttf'); font-weight: 700; }
+  @font-face { font-family: 'AlibabaBlack'; src: url('./fonts/AlibabaBlack.ttf'); font-weight: 900; }
+  @font-face { font-family: 'ConsolasBold'; src: url('./fonts/ConsolasBold.ttf'); font-weight: 700; }
+
+  * { box-sizing: border-box; margin: 0; padding: 0; }
+  html, body {
+    width: 1920px; height: 1080px; overflow: hidden;
+    font-family: 'AlibabaPuHuiTi', 'Microsoft YaHei', sans-serif;
+    background: #FAF7F0;
+  }
+  #stage { position: relative; width: 1920px; height: 1080px; overflow: hidden; background: #FAF7F0; }
+</style>
+</head>
+<body>
+<div style="position:absolute;left:-9999px;top:-9999px;opacity:0;pointer-events:none;">
+  <span style="font-family:'AlibabaPuHuiTi';font-weight:400;">预加载</span>
+  <span style="font-family:'AlibabaPuHuiTi';font-weight:700;">预加载</span>
+  <span style="font-family:'AlibabaBlack';font-weight:900;">预加载</span>
+  <span style="font-family:'ConsolasBold';font-weight:700;">0123</span>
+</div>
+<div id="stage"></div>
+<script src="./timeline.js" type="module"></script>
+<script src="./desktop_renderer.js"></script>
+<script src="./scenes.js"></script>
+<script>
+  window.DUR = 70.0;
+  window.__DURATION = 70.0;
+  window.__FPS = 30;
+  window.READY = false;
+  window.RENDER_CONTEXT = true;
+
+  const qs = new URLSearchParams(location.search);
+  const SHOT_ONLY = qs.get('shot') || '';
+  const POSTER_MODE = qs.get('poster') === '1';
+
+  const IMG_MAP = {
+    wp: './assets/wallpaper.jpg',
+    u1: './assets/ui/ui-pic1.jpg',
+    p0: './assets/ui/page0-single.png',
+    p0m: './assets/ui/page0-multi-bottom.png',
+    p1: './assets/ui/page1-appearance.png',
+    p1b: './assets/ui/page1-appearance-bottom.png',
+    lg: './assets/ui/liquid-glass-demo.png',
+    p2: './assets/ui/page2-profiles.png',
+    p3: './assets/ui/page3-shortcuts.png',
+    p4: './assets/ui/page4-general.png'
+  };
+  const IMGS = {};
+  const assetsPromise = Promise.all(
+    Object.entries(IMG_MAP).map(([k, src]) => new Promise((resolve) => {
+      const img = new Image();
+      img.onload = async () => {
+        try { await img.decode(); } catch {}
+        IMGS[k] = img;
+        if (k === 'wp') window.WALLPAPER_IMG = img;
+        resolve();
+      };
+      img.onerror = () => resolve();
+      img.src = src;
+    }))
+  ).then(() => document.fonts.ready);
+
+  const stage = document.getElementById('stage');
+
+  function renderCoverPoster() {
+    stage.innerHTML = `
+      <div style="position:relative;width:1920px;height:1080px;overflow:hidden;background:#0F172A;">
+        <canvas id="coverDesktop" width="1920" height="1080" style="width:1920px;height:1080px;display:block;"></canvas>
+
+        <!-- Center Comic-Pop × Glass Title Lockup Group scaled 2.3x (+1x then +0.3x) centered cleanly on frame -->
+        <div style="position:absolute;inset:0;pointer-events:none;transform:scale(2.3);transform-origin:960px 505px;">
+          <!-- Subtle centered radial contrast halo behind lockup -->
+          <div style="position:absolute;left:535px;top:325px;width:850px;height:360px;
+            background:radial-gradient(ellipse at center, rgba(10,15,28,0.56) 0%, rgba(10,15,28,0.24) 55%, rgba(10,15,28,0) 82%);"></div>
+
+          <!-- Comic stars accenting the lockup corners -->
+          <svg width="1920" height="1080" style="position:absolute;inset:0;">
+            <g transform="translate(628,366) rotate(-14)">
+              <polygon points="0,-16 4,-4 16,0 4,4 0,16 -4,4 -16,0 -4,-4" fill="#FACC15" stroke="#141416" stroke-width="2.5"/>
+            </g>
+            <g transform="translate(1288,370) rotate(12)">
+              <polygon points="0,-13 3.5,-3.5 13,0 3.5,3.5 0,13 -3.5,3.5 -13,0 -3.5,-3.5" fill="#38BDF8" stroke="#141416" stroke-width="2.2"/>
+            </g>
+          </svg>
+
+          <!-- Center-Pocket Stylized Comic-Glass Title Lockup -->
+          <div style="position:absolute;left:588px;top:345px;width:744px;height:320px;display:flex;flex-direction:column;align-items:center;justify-content:center;">
+            <div style="display:flex;align-items:center;gap:12px;transform:rotate(-1.5deg);margin-bottom:10px;">
+              <div style="background:#FACC15;color:#141416;border:3.5px solid #141416;box-shadow:4px 4px 0 #141416;
+                border-radius:10px;padding:5px 16px;font-family:'AlibabaBlack';font-size:21px;letter-spacing:0.6px;">
+                DESKTOP ZONES
+              </div>
+              <div style="background:#2B6CEE;color:#FFFFFF;border:3.5px solid #141416;box-shadow:4px 4px 0 #141416;
+                border-radius:10px;padding:5px 15px;font-family:'ConsolasBold','AlibabaBlack';font-size:20px;">
+                ~2MB · 极轻量桌面神器
+              </div>
+            </div>
+
+            <div style="text-align:center;transform:rotate(-1.2deg);line-height:1.12;">
+              <div style="font-family:'AlibabaBlack';font-size:66px;color:#FFFFFF;letter-spacing:1px;
+                paint-order:stroke fill;-webkit-text-stroke:11px #141416;
+                filter:drop-shadow(6px 6px 0 #141416) drop-shadow(0 10px 22px rgba(0,0,0,0.45));">
+                桌面一秒变高级！
+              </div>
+              <div style="font-family:'AlibabaBlack';font-size:52px;color:#FACC15;letter-spacing:0.5px;margin-top:5px;
+                paint-order:stroke fill;-webkit-text-stroke:10px #141416;
+                filter:drop-shadow(6px 6px 0 #141416) drop-shadow(0 8px 18px rgba(0,0,0,0.4));">
+                自由拉框 × 实景毛玻璃
+              </div>
+            </div>
+
+            <div style="margin-top:12px;background:rgba(15,23,42,0.88);border:3px solid #FFFFFF;box-shadow:5px 5px 0 #141416;
+              border-radius:999px;padding:7px 22px;display:flex;align-items:center;gap:12px;color:#F8FAFC;font-family:'AlibabaPuHuiTi';font-weight:800;font-size:19px;">
+              <span style="color:#38BDF8;">● 实景毛玻璃</span>
+              <span style="opacity:0.45;">|</span>
+              <span style="color:#FACC15;">● 液态镜面</span>
+              <span style="opacity:0.45;">|</span>
+              <span style="color:#34D399;">● 透明任务栏</span>
+              <span style="opacity:0.45;">|</span>
+              <span style="color:#FB7185;">● 一键纯净壁纸</span>
+            </div>
+          </div>
+        </div>
+      </div>
+    `;
+
+    const ctx = document.getElementById('coverDesktop').getContext('2d');
+    window.drawDesktopZonesScene(ctx, 1920, 1080, {
+      t: 1.0,
+      style: 'blur',
+      fillRgb: [214, 198, 162],
+      opacityPct: 48,
+      blurStrength: 2,
+      radius: 31,
+      borderWidth: 1.5,
+      taskbarMode: 'acrylic'
+    });
+  }
+
+  window.render = function(t, frame = {}) {
+    const rt = (typeof frame.frameTime === 'number') ? frame.frameTime : t;
+    if (POSTER_MODE) {
+      renderCoverPoster();
+    } else if (SHOT_ONLY && window.SHOT_RENDERERS && window.SHOT_RENDERERS[SHOT_ONLY]) {
+      const info = window.SHOT_RENDERERS[SHOT_ONLY];
+      info.fn(stage, Math.max(0, Math.min(info.end - info.start, rt)), IMGS);
+    } else {
+      window.renderMasterScene(stage, rt, IMGS);
+    }
+    const imgs = stage.querySelectorAll('img');
+    if (imgs.length === 0) return;
+    return Promise.all(Array.from(imgs).map(el => el.complete ? (el.decode ? el.decode().catch(() => {}) : Promise.resolve()) : new Promise(res => {
+      el.onload = () => res();
+      el.onerror = () => res();
+    })));
+  };
+
+  (async function init() {
+    await assetsPromise;
+    window.render(0);
+    window.READY = true;
+  })();
+</script>
+</body>
+</html>
