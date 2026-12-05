@@ -8,7 +8,7 @@
 
 ## Product walkthrough
 
-[![DesktopZones 4K Showcase Cover](promo/out/poster.png)](promo/out/final.mp4)
+https://github.com/user-attachments/assets/cca78371-107e-4f09-809f-2e8834ae2995
 
 - **70-second Product Walkthrough Film**: [View / Download MP4 (1920×1080 · 30fps)](promo/out/final.mp4)
 - **4K Stylized Cover Image**: [poster.png (3840×2160)](promo/out/poster.png)
@@ -70,7 +70,7 @@ All 6 global shortcuts can be customized in **Shortcuts** with conflict detectio
 
 ## Quick start
 
-Requires **Windows 10 / Windows 11 x64**, **.NET Framework 4.8 or later**, and PowerShell. The UI follows Windows display language by default (`简体中文` for Chinese systems, `English` otherwise). Build from the repository root (`app\`):
+Tested on **Windows 11 x64**, **.NET Framework 4.8 or later**, and PowerShell. The UI follows Windows display language by default (`简体中文` for Chinese systems, `English` otherwise). Build from the repository root (`app\`):
 
 ```powershell
 .\build.ps1
@@ -88,7 +88,7 @@ Place `build\DesktopZones.exe` in a fixed, writable directory before regular use
 
 First launch registers two tasks for the current Windows user: the main app launches silently in the background ~10 seconds after sign-in, while a separate `StartupGuard` check runs after ~60 seconds to verify health and prompt if recovery fails.
 
-- Turn off **Launch at Sign-in** in **General** to disable and remove both scheduled tasks.
+- Turn off **Launch at Sign-in** in **General** to disable both scheduled tasks.
 - Use **Repair** under Startup Diagnostics after moving `DesktopZones.exe` to a new folder (installations under the same Windows user share task names; disable auto-start and quit old copies before replacing).
 - Exit via **Quit** in Settings, the tray menu, or **Ctrl+Alt+X** to cleanly restore desktop icons/taskbars and stop any managed TranslucentTB process.
 
@@ -105,7 +105,7 @@ You can trigger automatic portable download from Settings, or download the Windo
 
 ```text
 DesktopZones/
-├── src/               # Core C# source (WinForms / GDI+ / Win32 APIs / 75 self-tests)
+├── src/               # Core C# source (WinForms / GDI+ / Win32 APIs / 78 self-tests)
 ├── promo/             # 70s showcase film source, audio, fonts, 4K cover & final MP4
 │   ├── out/           # final.mp4 (1080p 30fps) & poster.png (4K 3840×2160)
 │   ├── assets/        # Wallpaper and anonymized UI assets
@@ -130,7 +130,7 @@ Get-Content .\build\selftest-result.txt
 if ($test.ExitCode -ne 0) { throw 'DesktopZones self-test failed.' }
 ```
 
-Self-test mode executes **75 automated checks** without touching sign-in scheduled tasks, covering: layout serialization & `.bak` recovery, lossless 0–100% alpha conversions, `SysListView32` grid calibration, title measurement & wrapping, all 6 visual styles, TranslucentTB 7-state settings JSON generation, multi-monitor snapshots, 5 grid template non-overlap guarantees, wallpaper smart palettes, undo/redo snapshots, and scheduled task definitions.
+Self-test mode executes **78 automated checks** without touching sign-in scheduled tasks, covering: layout serialization & `.bak` recovery, lossless 0–100% alpha conversions, `SysListView32` grid calibration, title measurement & wrapping, all 6 visual styles, TranslucentTB 7-state settings JSON generation, multi-monitor snapshots, 5 grid template non-overlap guarantees, wallpaper smart palettes, undo/redo snapshots, and scheduled task definitions.
 
 ## License
 

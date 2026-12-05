@@ -8,7 +8,7 @@
 
 ## 产品演示
 
-[![DesktopZones 4K 封面](promo/out/poster.png)](promo/out/final.mp4)
+https://github.com/user-attachments/assets/cca78371-107e-4f09-809f-2e8834ae2995
 
 - **70 秒高清产品实操宣传片**：[点击查看 / 下载 MP4（1920×1080 · 30fps）](promo/out/final.mp4)
 - **4K 风格化封面原图**：[poster.png（3840×2160）](promo/out/poster.png)
@@ -90,7 +90,7 @@
 
 首次启动后会为当前 Windows 用户注册两个轻量的计划任务：主程序在登录约 10 秒后静默启动（不弹出设置窗口）；独立的 `StartupGuard` 检查任务会在登录约 60 秒后核验主程序与桌面图层状态，若异常未启动则尝试恢复并在无法恢复时弹窗提醒。
 
-- 在 **通用与性能** 中关闭 **登录后自动运行**，即可移除两个计划任务。
+- 在 **通用与性能** 中关闭 **登录后自动运行**，即可禁用两个计划任务。
 - 移动可执行文件目录后，点击 **修复开机启动** 即可自动更新任务路径（同用户下的副本共用任务名称，迁移前建议先关闭旧副本自启并退出）。
 - 从设置面板点击 **退出应用**、托盘右键退出或按下 **Ctrl+Alt+X**，软件会自动恢复被隐藏的桌面图标、任务栏并关闭托管的 TranslucentTB 进程后安全退出。
 
@@ -107,7 +107,7 @@
 
 ```text
 DesktopZones/
-├── src/               # 核心 C# 源码（WinForms / GDI+ / Win32 API / 75 项自检）
+├── src/               # 核心 C# 源码（WinForms / GDI+ / Win32 API / 78 项自检）
 ├── promo/             # 70 秒宣传视频源码、音画素材、字体、4K 封面与 MP4 成品
 │   ├── out/           # final.mp4 (1080p 30fps) & poster.png (4K 3840×2160)
 │   ├── assets/        # 壁纸与脱敏产品界面截图素材
@@ -132,7 +132,7 @@ Get-Content .\build\selftest-result.txt
 if ($test.ExitCode -ne 0) { throw 'DesktopZones self-test failed.' }
 ```
 
-`--selftest` 会运行全部 **75 项自动化自检**（不修改本机登录计划任务），覆盖：配置校验与损坏备份恢复、101 级百分比无损转换、Windows `SysListView32` 图标网格对齐校准、多字体标题与扩展抬头测量、6 种视觉材质渲染、TranslucentTB 7 场景 JSON 生成、多显示器快照切换、5 套网格模板零重叠验证、壁纸智能取色、全局撤销/重做栈以及计划任务定义。
+`--selftest` 会运行全部 **78 项自动化自检**（不修改本机登录计划任务），覆盖：配置校验与损坏备份恢复、101 级百分比无损转换、Windows `SysListView32` 图标网格对齐校准、多字体标题与扩展抬头测量、6 种视觉材质渲染、TranslucentTB 7 场景 JSON 生成、多显示器快照切换、5 套网格模板零重叠验证、壁纸智能取色、全局撤销/重做栈以及计划任务定义。
 
 ## 许可证
 
