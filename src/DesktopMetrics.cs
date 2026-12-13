@@ -30,7 +30,9 @@ namespace DesktopZones {
   internal bool GridAvailable;
   string statusChinese="桌面尚未就绪，正在等待重试";
   string statusEnglish="Waiting for the desktop. Retrying shortly.";
+  internal bool GridEstimated;
   internal string Status {get{
+   if(GridEstimated)return Ui.Text("网格吸附可用（暂用系统间距）","Grid snap ready using system spacing");
    if(GridAvailable)return Ui.Text("网格对齐可用","Grid snap ready");
    return Ui.Text(statusChinese,statusEnglish);
   }}
@@ -55,7 +57,9 @@ namespace DesktopZones {
     return m.Unavailable("读取网格超时；暂不吸附","Reading the desktop grid timed out. Snapping paused.");
    long bits=packed.ToInt64();m.StepX=(int)(bits&0xffff);m.StepY=(int)((bits>>16)&0xffff);
    if(m.StepX<20||m.StepY<20)return m.Unavailable("网格数据不可用；暂不吸附","Grid spacing unavailable. Snapping paused.");
-   Native.RECT vr;Native.GetWindowRect(view,out vr);m.Origin=new Point(vr.L,vr.T);
+   Native.RECT vr;
+   if(!Native.GetWindowRect(view,out vr))return m.Unavailable("无法读取网格起点；暂不吸附","Could not read grid origin. Snapping paused.");
+   m.Origin=new Point(vr.L,vr.T);
    // Read both the anchor and full icon+label bounds. The anchor is NOT the
    // cell boundary (on this desktop it is 17 px to the right of that boundary).
    IntPtr total;Native.SendMessageTimeout(view,0x1004,IntPtr.Zero,IntPtr.Zero,2,400,out total);int count=Math.Min(512,Math.Max(0,total.ToInt32()));
@@ -71,15 +75,21 @@ namespace DesktopZones {
     if(bounds.Width<1||bounds.Height<1)continue;m.Positions.Add(position);m.ItemBounds.Add(bounds);
    }}}}
    finally{if(memory!=IntPtr.Zero&&completed)VirtualFreeEx(process,memory,UIntPtr.Zero,0x8000);if(process!=IntPtr.Zero)CloseHandle(process);}
-   if(m.Positions.Count<2)return m.Unavailable("无法校准图标格子边界；暂不吸附","Not enough icons to calibrate the grid. Snapping paused.");
-   m.StepX=MeasuredPitch(m.Positions.Select(p=>p.X),m.StepX);m.StepY=MeasuredPitch(m.Positions.Select(p=>p.Y),m.StepY);
-   m.Origin=BoundaryOrigin(m.Positions,m.ItemBounds,new Size(m.StepX,m.StepY),out m.RowGap);
-   m.IconCount=m.Positions.Count;
-   m.Calibration="sampleCount="+m.IconCount+" boundaryOrigin="+m.Origin+" rowGap="+m.RowGap;
-   m.Positions.Clear();m.ItemBounds.Clear();
-   if(m.RowGap<8)return m.Unavailable("图标行间隙不足，暂不吸附","Not enough space between icon rows.");
-   m.GridAvailable=true;
+   m.Calibrate();
    return m;
+  }
+  internal void Calibrate(){
+   IconCount=Positions.Count;
+   if(IconCount>=2){
+    StepX=MeasuredPitch(Positions.Select(p=>p.X),StepX);
+    StepY=MeasuredPitch(Positions.Select(p=>p.Y),StepY);
+   }
+   if(IconCount>0)Origin=BoundaryOrigin(Positions,ItemBounds,new Size(StepX,StepY),out RowGap);
+   GridEstimated=IconCount<2||RowGap<8;
+   Calibration="sampleCount="+IconCount+" boundaryOrigin="+Origin+" rowGap="+RowGap+" estimated="+GridEstimated;
+   Positions.Clear();
+   ItemBounds.Clear();
+   GridAvailable=true;
   }
   static int Mod(int n,int d){return (n%d+d)%d;}
   static int Mode(IEnumerable<int> values){return values.GroupBy(n=>n).OrderByDescending(g=>g.Count()).ThenBy(g=>g.Key).First().Key;}

@@ -1,9 +1,11 @@
 using System;
+using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.IO;
 using System.Runtime.InteropServices;
 using System.Security;
+using System.Security.Cryptography;
 using System.Security.Principal;
 using System.Text;
 using System.Windows.Forms;
@@ -14,7 +16,93 @@ namespace DesktopZones {
   internal static string TaskName {get{return "DesktopZones-StartupCheck-"+WindowsIdentity.GetCurrent().User.Value;}}
   internal static string MainTaskName {get{return "DesktopZones-AutoStart-"+WindowsIdentity.GetCurrent().User.Value;}}
   internal static string Root {get{return AppDomain.CurrentDomain.BaseDirectory;}}
-  internal static string Data(string name){return Path.Combine(Root,"data",name);}
+  static readonly Lazy<string> dataDirectory=new Lazy<string>(delegate{
+   return ResolveDataDirectory(Root,Environment.GetFolderPath(Environment.SpecialFolder.LocalApplicationData));
+  });
+  internal static string Data(string name){return Path.Combine(dataDirectory.Value,name);}
+  internal static string ResolveDataDirectory(string applicationRoot,string localAppData){
+   string portable=Path.Combine(applicationRoot,"data");
+   string key;
+   using(var sha=SHA256.Create()){
+    var root=Path.GetFullPath(applicationRoot).TrimEnd('\\').ToUpperInvariant();
+    key=BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(root))).Replace("-","").Substring(0,24);
+   }
+   string fallback=Path.Combine(localAppData,"DesktopZones","portable",key);
+   // Once a fallback exists, continue using it if the installation later becomes writable.
+   if(!Directory.Exists(fallback)&&TryWritableDirectory(portable))return portable;
+   Directory.CreateDirectory(fallback);
+   foreach(string name in new[]{"layout.json","layout.json.bak","icon-ledger.json","icon-ledger.json.bak","language.txt","startup-preference.txt"}){
+    string source=Path.Combine(portable,name),target=Path.Combine(fallback,name);
+    try{if(File.Exists(source)&&!File.Exists(target))File.Copy(source,target,false);}
+    catch(IOException){}catch(UnauthorizedAccessException){}
+   }
+   return fallback;
+  }
+  static bool TryWritableDirectory(string path){
+   try{
+    Directory.CreateDirectory(path);
+    string test=Path.Combine(path,".write-test-"+Guid.NewGuid().ToString("N"));
+    using(var file=new FileStream(test,FileMode.CreateNew,FileAccess.Write,FileShare.None,1,FileOptions.DeleteOnClose)){}
+    // An existing read-only layout still cannot be replaced even if new files may be created.
+    foreach(string name in new[]{"layout.json","icon-ledger.json","language.txt","startup-preference.txt"}){
+     string file=Path.Combine(path,name);
+     if(File.Exists(file)&&(File.GetAttributes(file)&FileAttributes.ReadOnly)!=0)return false;
+    }
+    return true;
+   }catch(IOException){return false;}catch(UnauthorizedAccessException){return false;}
+  }
+  internal static void LogError(string filename,Exception error){
+   try{File.AppendAllText(Data(filename),error+Environment.NewLine,Encoding.UTF8);}catch{}
+  }
+  static string VisibilityMarker {get{return Data("pure-wallpaper-"+Process.GetCurrentProcess().SessionId+".txt");}}
+  static List<IntPtr> ShellWindows(){
+   var handles=Native.FindTaskbars();
+   IntPtr desktop=Native.FindDesktopListView();
+   if(desktop!=IntPtr.Zero)handles.Add(desktop);
+   return handles;
+  }
+  static string WindowIdentity(IntPtr window){
+   uint pid;
+   Native.GetWindowThreadProcessId(window,out pid);
+   try{
+    using(var process=Process.GetProcessById((int)pid)){
+     return window.ToInt64()+"|"+pid+"|"+process.StartTime.ToUniversalTime().Ticks;
+    }
+   }catch(ArgumentException){return null;}catch(InvalidOperationException){return null;}catch(System.ComponentModel.Win32Exception){return null;}
+  }
+  internal static void HideShellForPureWallpaper(){
+   var windows=new Dictionary<IntPtr,string>();
+   foreach(var handle in ShellWindows()){
+    if(!Native.IsWindowVisible(handle))continue;
+    var identity=WindowIdentity(handle);
+    if(identity!=null)windows[handle]=identity;
+   }
+   string marker=VisibilityMarker;
+   string temp=marker+"."+Guid.NewGuid().ToString("N")+".tmp";
+   try{
+    File.WriteAllLines(temp,windows.Values);
+    if(File.Exists(marker))File.Replace(temp,marker,null);
+    else File.Move(temp,marker);
+   }finally{if(File.Exists(temp))File.Delete(temp);}
+   foreach(var handle in windows.Keys)Native.ShowWindow(handle,0);
+  }
+  internal static void RestorePureWallpaper(){
+   try{
+    string marker=VisibilityMarker;
+    if(!File.Exists(marker))return;
+    var saved=new HashSet<string>(File.ReadAllLines(marker));
+    var current=ShellWindows();
+    // Explorer may still be starting. Keep the record for the main application or next check.
+    if(current.Count==0)return;
+    foreach(var handle in current){
+     if(saved.Contains(WindowIdentity(handle))){
+      Native.ShowWindow(handle,5);
+      Native.InvalidateRect(handle,IntPtr.Zero,true);
+     }
+    }
+    File.Delete(marker);
+   }catch(Exception error){LogError("visibility-recovery.log",error);}
+  }
   [DllImport("kernel32.dll")]static extern ulong GetTickCount64();
   static string SessionKey {get{return Process.GetCurrentProcess().SessionId+"-"+DateTime.UtcNow.AddMilliseconds(-(double)GetTickCount64()).ToString("yyyyMMddHHmm");}}
   internal static string ExitMarker {get{return Data("intentional-exit-"+SessionKey+".txt");}}
@@ -38,6 +126,10 @@ namespace DesktopZones {
   internal static void StartCheckTask(){dynamic service=null,folder=null,task=null,running=null;try{service=Connect();folder=service.GetFolder("\\");task=folder.GetTask(TaskName);running=task.Run(null);}finally{Release(running);Release(task);Release(folder);Release(service);}}
   internal static void Run(bool demo){
    Directory.CreateDirectory(Data("."));int status=MainStatus();bool exited=File.Exists(ExitMarker);
+   if(status==0&&!demo)RestorePureWallpaper();
+   if(status==0&&File.Exists(Data("hosted-active.flag"))){
+    try{Native.SetDesktopIconsVisible(true);File.Delete(Data("hosted-active.flag"));Trace("restored desktop icons after unclean exit");}catch{}
+   }
    File.AppendAllText(Data("startup-check.log"),DateTime.UtcNow.ToString("o")+" mainStatus="+status+" intentionalExit="+exited+" demo="+demo+Environment.NewLine);
    if(!demo&&!exited&&status!=1){try{if(status==0){Trace("guard automatic recovery requested");Process.Start(new ProcessStartInfo(Application.ExecutablePath,"--background"){UseShellExecute=true,WorkingDirectory=Root});}var deadline=DateTime.UtcNow.AddSeconds(30);do{System.Threading.Thread.Sleep(1000);status=MainStatus();}while(status!=1&&DateTime.UtcNow<deadline);Trace("guard recovery result="+status);if(status==1)return;}catch(Exception e){Trace("guard recovery failed: "+e);}}
    if(!ShouldRemind(status,exited,demo))return;

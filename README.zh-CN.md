@@ -4,11 +4,19 @@
 
 <p align="center"><a href="https://github.com/hbin-max/DesktopZones/releases/latest/download/DesktopZones-Windows-x64.zip"><strong>下载 DesktopZones Windows x64 安装包</strong></a></p>
 
-<p align="center"><strong>给 Windows 桌面划出清晰的秩序与质感。</strong><br>在壁纸与桌面图标之间建立轻量的可交互玻璃分区，搭配可自定义外观、内置任务栏透明控制、全局快捷键与低内存常驻体验。</p>
+<p align="center"><strong>用玻璃分区和可折叠文件夹胶囊整理 Windows 桌面。</strong><br>常用图标可以留在原位，也可以把选中的项目收进随时展开的桌面抽屉。</p>
 
 <p align="center"><a href="#产品演示">产品演示</a> · <a href="#为什么做-desktopzones">设计理念</a> · <a href="#主要功能">主要功能</a> · <a href="#视觉材质与任务栏控制">材质与任务栏</a> · <a href="#全局快捷键">快捷键</a> · <a href="#快速开始">快速开始</a> · <a href="#自动启动备份与退出">启动与备份</a> · <a href="#开发与自检">开发与自检</a></p>
 
 ## 产品演示
+
+### v2.0 新功能实操
+
+https://github.com/user-attachments/assets/6e8b5ca6-5707-4fda-aef3-c36536e0b51d
+
+[下载 40 秒 v2.0 演示 MP4](https://github.com/hbin-max/DesktopZones/releases/download/v2.0.0/DesktopZones-v2.0-demo.mp4) · [视频封面](https://github.com/hbin-max/DesktopZones/releases/download/v2.0.0/DesktopZones-v2.0-poster.png)
+
+### 初版完整介绍
 
 https://github.com/user-attachments/assets/cca78371-107e-4f09-809f-2e8834ae2995
 
@@ -16,11 +24,21 @@ https://github.com/user-attachments/assets/cca78371-107e-4f09-809f-2e8834ae2995
 - **4K 风格化封面原图**：[poster.png（3840×2160）](https://github.com/hbin-max/DesktopZones/blob/9a6cc35cc6add22a191a1597eff20847c96185b7/promo/out/poster.png)
 - **宣传片工程源码与素材**：宣传片源码、渲染器与音画素材可在[历史版本的 promo 目录](https://github.com/hbin-max/DesktopZones/tree/9a6cc35cc6add22a191a1597eff20847c96185b7/promo/)查看。
 
+## v2.0 更新与修复
+
+- **可折叠文件夹胶囊**。分区可以收成桌面抽屉，展开后可搜索、切换网格或列表，并可固定打开。支持自定义收起形态、图标、尺寸和展开位置。在设置预览中可以直接选中胶囊，包括已经移离原分区的胶囊。
+- **文件归档和还原**。拖入胶囊可移动文件，按住 **Ctrl** 可复制。文件账本记录被移动项目的来源，支持跨盘移动文件夹和放回原目录。如果 Windows 开启了自动排列，应用会提示已跳过原图标坐标恢复。
+- **显示和绘制修复**。改善进出桌面编辑态时的衔接，加入字体兜底、低内存显示降级，修复桌面图标较少时不能吸附和小屏高缩放下设置窗超界。Wallpaper Engine 预览图按显示器身份回退。
+- **桌面状态和任务栏**。纯净壁纸异常中断后可恢复原先可见的图标与任务栏。可选的 TranslucentTB 集成会避让独立实例，并支持导入官方便携 ZIP。登录自启动保持默认开启。
+- **Windows x64 安装包**。下载 ZIP 并解压，运行 `DesktopZones-Setup.exe` 即可按用户安装。重装时保留已有布局数据。
+
+[查看 v2.0.0 完整发行说明及附件](https://github.com/hbin-max/DesktopZones/releases/tag/v2.0.0)
+
 ## 为什么做 DesktopZones
 
 桌面图标一多，常用工程、临时文件与快捷方式就容易淹没在壁纸里；而传统桌面整理工具往往占用数百 MB 内存、界面陈旧，甚至劫持真实桌面目录。
 
-**DesktopZones 采用无侵入的分层设计**：所有分区都渲染在桌面壁纸与 Windows 真实图标层（`SysListView32`）之间，不修改、不接管你的任何文件路径。你可以随时拖拽、缩放、隐藏甚至卸载本软件，原有图标与文件依然安全保留在桌面原位；关闭设置窗口后软件自动释放 UI 资源并压缩工作集，保持轻巧常驻。
+常规分区渲染在桌面壁纸和 Windows 图标层之间。只有你主动执行归档，或以移动方式将项目拖入胶囊时，应用才会搬动文件。关闭设置窗口后，应用会释放界面资源。
 
 ## 主要功能
 
@@ -107,14 +125,16 @@ https://github.com/user-attachments/assets/cca78371-107e-4f09-809f-2e8834ae2995
 
 ### 可选的 TranslucentTB 组件
 
-你可以直接在设置中触发自动下载便携版，或从 [TranslucentTB 官方发布页](https://github.com/TranslucentTB/TranslucentTB/releases)下载 Windows x64 便携版解压至 `DesktopZones.exe` 同级的 `data\integrations\TranslucentTB` 目录（亦兼容旧版 `tools\TranslucentTB` 路径）。若系统已有独立运行的 TranslucentTB，请先从其托盘退出后再由本软件统一接管。该集成组件由上游按 [GPL-3.0](https://github.com/TranslucentTB/TranslucentTB/blob/release/LICENSE.md) 协议分发。
+在设置中可以自动安装，也可以点「导入便携 ZIP」选择官方 x64 压缩包。DesktopZones 会保留独立运行的 TranslucentTB。如果要切换到 DesktopZones 托管的任务栏样式，请先从 TranslucentTB 自己的托盘菜单退出。 [TranslucentTB 官方发布页](https://github.com/TranslucentTB/TranslucentTB/releases) · [上游 GPL-3.0 许可证](https://github.com/TranslucentTB/TranslucentTB/blob/release/LICENSE.md)
 
 ## 仓库结构
 
 ```text
 DesktopZones/
-├── src/               # 核心 C# 源码（WinForms / GDI+ / Win32 API / 78 项自检）
+├── src/               # 核心 C# 源码及自检
+├── installer/         # Windows 用户级安装器源码
 ├── build.ps1          # 一键编译脚本（无 NuGet 依赖）
+├── package.ps1        # 构建安装程序与 ZIP
 ├── README.md          # 英文说明文档
 ├── README.zh-CN.md    # 简体中文说明文档
 └── LICENSE            # MIT 许可证
@@ -131,7 +151,7 @@ Get-Content .\build\selftest-result.txt
 if ($test.ExitCode -ne 0) { throw 'DesktopZones self-test failed.' }
 ```
 
-`--selftest` 会运行全部 **78 项自动化自检**（不修改本机登录计划任务），覆盖：配置校验与损坏备份恢复、101 级百分比无损转换、Windows `SysListView32` 图标网格对齐校准、多字体标题与扩展抬头测量、6 种视觉材质渲染、TranslucentTB 7 场景 JSON 生成、多显示器快照切换、5 套网格模板零重叠验证、壁纸智能取色、全局撤销/重做栈以及计划任务定义。
+`--selftest` 覆盖布局保存、网格对齐、字体回退、胶囊切换及预览选择、文件归档和壁纸显示器映射。运行 `.\package.ps1` 可生成安装 ZIP。
 
 ## 许可证
 

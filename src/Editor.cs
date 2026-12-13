@@ -60,17 +60,28 @@ namespace DesktopZones {
   }
  }
 
- // Rock-solid plain container viewport (no UserPaint/DoubleBuffer on parent -> zero white-screen child overpaint!)
- internal class SmoothScrollPanel:Panel {
-  internal readonly Panel Viewport;
-  internal readonly Panel Content;
+ // Child-clipping container panel: guarantees Win32 never paints parent BackColor over child controls
+ internal class ClipPanel:Panel {
+  protected override CreateParams CreateParams {
+   get{
+    var p=base.CreateParams;
+    p.Style|=0x02000000; // WS_CLIPCHILDREN
+    return p;
+   }
+  }
+ }
+
+ // Rock-solid child-clipping container viewport (zero white-screen child overpaint!)
+ internal class SmoothScrollPanel:ClipPanel {
+  internal readonly ClipPanel Viewport;
+  internal readonly ClipPanel Content;
   readonly SlimScrollRail rail;
   int scrollY;
 
   internal SmoothScrollPanel(){
    BackColor=IosTheme.CanvasBg;
-   Viewport=new Panel{Dock=DockStyle.Fill,BackColor=IosTheme.CanvasBg};
-   Content=new Panel{BackColor=IosTheme.CanvasBg,Location=new Point(0,0)};
+   Viewport=new ClipPanel{Dock=DockStyle.Fill,BackColor=IosTheme.CanvasBg};
+   Content=new ClipPanel{BackColor=IosTheme.CanvasBg,Location=new Point(0,0)};
    rail=new SlimScrollRail(this){Dock=DockStyle.Right};
    Viewport.Controls.Add(Content);
    Controls.Add(Viewport);
@@ -163,28 +174,84 @@ namespace DesktopZones {
     g.SetClip(cp);
     DrawSimulatedWallpaper(g,canvas);
 
-    float previewScale=Math.Max(0.18f,(float)canvas.Width/Math.Max(1,screen.WorkingArea.Width));
-    foreach(var z in app.Layout.Zones){
-     if(z.ScreenName!=screen.DeviceName)continue;
-     var r=new Rectangle(
-      canvas.X+(int)Math.Round(z.X*canvas.Width),
-      canvas.Y+(int)Math.Round(z.Y*canvas.Height),
-      Math.Max(10,(int)Math.Round(z.W*canvas.Width)),
-      Math.Max(8,(int)Math.Round(z.H*canvas.Height)));
-     bool sel=app.IsSelected(z);
-     if(z.Hidden){
-      using(var hp=Overlay.Rounded(r,Math.Max(2f,z.Radius*previewScale)))
-      using(var pen=new Pen(sel?IosTheme.Accent:Color.FromArgb(145,80,95,120),sel?1.5f:1f)){
-       pen.DashStyle=DashStyle.Dash;g.DrawPath(pen,hp);
+    float previewScale=Math.Max(0.08f,(float)canvas.Width/Math.Max(1,screen.Bounds.Width));
+    for(int pass=0;pass<2;pass++){
+     foreach(var z in app.Layout.Zones){
+      if(z.ScreenName!=screen.DeviceName)continue;
+      bool isCollapsedCap=!z.Hidden&&z.UsesCapsuleWindow(app.Layout.HostedDesktopMode)&&z.Collapsed;
+      if((pass==0&&isCollapsedCap)||(pass==1&&!isCollapsedCap))continue;
+      var r=new Rectangle(
+       canvas.X+(int)Math.Round(z.X*canvas.Width),
+       canvas.Y+(int)Math.Round(z.Y*canvas.Height),
+       Math.Max(10,(int)Math.Round(z.W*canvas.Width)),
+       Math.Max(8,(int)Math.Round(z.H*canvas.Height)));
+      float zTitlePx=Math.Max(4.5f*IosTheme.DpiScale,z.TitleSize*previewScale);
+      Rectangle dummyLbl;
+      var frameR=Overlay.ComputeZoneFrame(g,z,r,previewScale,zTitlePx,out dummyLbl);
+      bool sel=app.IsSelected(z);
+      if(z.Hidden){
+       using(var hp=Overlay.Rounded(frameR,Math.Max(2f,z.Radius*previewScale)))
+       using(var pen=new Pen(sel?IosTheme.Accent:Color.FromArgb(145,80,95,120),sel?1.5f:1f)){
+        pen.DashStyle=DashStyle.Dash;g.DrawPath(pen,hp);
+       }
+       using(var f=IosTheme.F(8.5f))
+       using(var b=new SolidBrush(Color.FromArgb(180,60,70,90)))
+       using(var sf=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,Trimming=StringTrimming.EllipsisCharacter})
+        g.DrawString(z.Name,f,b,frameR,sf);
+       continue;
       }
-      using(var f=IosTheme.F(8.5f))
-      using(var b=new SolidBrush(Color.FromArgb(180,60,70,90)))
-      using(var sf=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,Trimming=StringTrimming.EllipsisCharacter})
-       g.DrawString(z.Name,f,b,r,sf);
-      continue;
+      if(isCollapsedCap){
+       using(var hp=Overlay.Rounded(frameR,Math.Max(2f,z.Radius*previewScale)))
+       using(var pen=new Pen(sel?IosTheme.Accent:Color.FromArgb(125,47,111,237),sel?1.3f:1f)){
+        pen.DashStyle=DashStyle.Dash;g.DrawPath(pen,hp);
+       }
+       bool isIcon=CapsuleStyles.Normalize(z.CapsuleStyle)==CapsuleStyles.Icon;
+       var cr=CapsuleRect(z,canvas,screen);
+       int ch=cr.Height;
+       float cRad=(CapsuleCorners.Normalize(z.CapsuleCorner)==CapsuleCorners.Square)
+        ?Math.Max(1.5f,2f*previewScale)
+        :(isIcon?Math.Min(16f*previewScale,z.Radius*previewScale):(ch/2f));
+       Effects.DrawZoneSurface(g,z,cr,cRad,previewScale,interactiveHandles,sel,null,canvas.Size,null,false,true);
+       if(sel||(z.BorderWidth>0&&z.BorderAlpha>0)){
+        var bCol=sel?IosTheme.Accent:Color.FromArgb(Math.Max(0,Math.Min(255,z.BorderAlpha)),255,255,255);
+        float bW=sel?Math.Max(1.4f,1.6f*IosTheme.DpiScale):Math.Max(0.8f,z.BorderWidth*previewScale);
+        using(var bp=Overlay.Rounded(cr,Math.Max(1f,cRad)))
+        using(var bPen=new Pen(bCol,bW))
+         g.DrawPath(bPen,bp);
+       }
+       float capFontPt=Math.Max(5.5f,Math.Min(8.5f,ch*0.42f/IosTheme.DpiScale));
+       Color fgC=Color.FromArgb(245,z.TextR,z.TextG,z.TextB);
+       if(isIcon){
+        if(z.ShowCapsuleIcon){
+         float icoS=Math.Max(6f,ch*0.36f);
+         CapsuleIcons.Draw(g,z.CapsuleIcon,new RectangleF(cr.X+(cr.Width-icoS)*0.5f,cr.Y+Math.Max(2f,ch*0.14f),icoS,icoS),fgC,previewScale);
+        }
+        using(var pf=IosTheme.F(capFontPt,FontStyle.Bold))
+        using(var pb=new SolidBrush(fgC))
+        using(var psf=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,Trimming=StringTrimming.EllipsisCharacter,FormatFlags=StringFormatFlags.NoWrap}){
+         int yTop=z.ShowCapsuleIcon?(cr.Y+(int)Math.Round(ch*0.52)):cr.Y;
+         var tr=new Rectangle(cr.X+2,yTop,Math.Max(8,cr.Width-4),Math.Max(8,cr.Bottom-yTop-1));
+         g.DrawString(z.Name,pf,pb,tr,psf);
+        }
+       }else{
+        int padT=Math.Max(3,ch/4);
+        int textLeft=cr.X+padT;
+        if(z.ShowCapsuleIcon){
+         float icoS=Math.Max(6f,ch*0.44f);
+         CapsuleIcons.Draw(g,z.CapsuleIcon,new RectangleF(cr.X+padT,cr.Y+(cr.Height-icoS)*0.5f,icoS,icoS),fgC,previewScale);
+         textLeft+=(int)Math.Ceiling(icoS)+Math.Max(2,padT/2);
+        }
+        using(var pf=IosTheme.F(capFontPt,FontStyle.Bold))
+        using(var pb=new SolidBrush(fgC))
+        using(var psf=new StringFormat{Alignment=StringAlignment.Near,LineAlignment=StringAlignment.Center,Trimming=StringTrimming.EllipsisCharacter,FormatFlags=StringFormatFlags.NoWrap}){
+         var tr=new Rectangle(textLeft,cr.Y,Math.Max(8,cr.Right-padT-textLeft),cr.Height);
+         g.DrawString(z.Name,pf,pb,tr,psf);
+        }
+       }
+       continue;
+      }
+      Overlay.DrawZone(g,z,r,previewScale,interactiveHandles,sel,zTitlePx,z.TitleFont,null,canvas.Size);
      }
-     float zTitlePx=Math.Max(IosTheme.Sf(7.5f),z.TitleSize*previewScale*1.1f);
-     Overlay.DrawZone(g,z,r,previewScale,interactiveHandles,sel,zTitlePx,z.TitleFont,null,canvas.Size);
     }
 
     if(interactiveHandles&&app.Layout.ShowGuides){
@@ -197,6 +264,52 @@ namespace DesktopZones {
     g.Restore(st);
     using(var border=new Pen(Color.FromArgb(34,0,0,0),1f))g.DrawPath(border,cp);
    }
+  }
+
+  internal static Rectangle CapsuleRect(Zone z,Rectangle canvas,Screen screen){
+   float previewScale=Math.Max(0.08f,(float)canvas.Width/Math.Max(1,screen.Bounds.Width));
+   double cxRatio=z.CapsuleX>=0?z.CapsuleX:z.X, cyRatio=z.CapsuleY>=0?z.CapsuleY:z.Y;
+   bool isIcon=CapsuleStyles.Normalize(z.CapsuleStyle)==CapsuleStyles.Icon;
+   string cLen=CapsuleLengths.Normalize(z.CapsuleLength);
+   int baseW, baseH;
+   if(isIcon){
+    baseW=(cLen==CapsuleLengths.Short)?64:(cLen==CapsuleLengths.Long?102:72);
+    baseH=72;
+   }else{
+    baseW=(cLen==CapsuleLengths.Short)?118:(cLen==CapsuleLengths.Long?246:172);
+    baseH=38;
+   }
+   int cw=Math.Max(isIcon?16:28,(int)Math.Round(baseW*previewScale));
+   int ch=Math.Max(isIcon?16:12,(int)Math.Round(baseH*previewScale));
+   int px=canvas.X+(int)Math.Round(cxRatio*canvas.Width);
+   int py=canvas.Y+(int)Math.Round(cyRatio*canvas.Height);
+   px=Math.Max(canvas.Left,Math.Min(canvas.Right-cw,px));
+   py=Math.Max(canvas.Top,Math.Min(canvas.Bottom-ch,py));
+   return new Rectangle(px,py,cw,ch);
+  }
+
+  internal static Zone HitTestSimulatedZone(Controller app,Screen screen,Rectangle canvas,Point pt,out bool hitFrame){
+   hitFrame=false;
+   if(app==null||app.Layout==null||screen==null||!canvas.Contains(pt))return null;
+   for(int i=app.Layout.Zones.Count-1;i>=0;i--){
+    var z=app.Layout.Zones[i];
+    if(z.ScreenName!=screen.DeviceName||z.Hidden)continue;
+    if(z.UsesCapsuleWindow(app.Layout.HostedDesktopMode)&&z.Collapsed){
+     var cr=CapsuleRect(z,canvas,screen);
+     if(Rectangle.Inflate(cr,3,3).Contains(pt)){hitFrame=false;return z;}
+    }
+   }
+   for(int i=app.Layout.Zones.Count-1;i>=0;i--){
+    var z=app.Layout.Zones[i];
+    if(z.ScreenName!=screen.DeviceName)continue;
+    var r=new Rectangle(
+     canvas.X+(int)Math.Round(z.X*canvas.Width),
+     canvas.Y+(int)Math.Round(z.Y*canvas.Height),
+     Math.Max(16,(int)Math.Round(z.W*canvas.Width)),
+     Math.Max(14,(int)Math.Round(z.H*canvas.Height)));
+    if(Rectangle.Inflate(r,3,8).Contains(pt)){hitFrame=true;return z;}
+   }
+   return null;
   }
 
   Rectangle CanvasRect(){
@@ -229,15 +342,14 @@ namespace DesktopZones {
   protected override void OnMouseDown(MouseEventArgs e){
    base.OnMouseDown(e);if(e.Button!=MouseButtons.Left)return;
    var canvas=CanvasRect();var screen=ActiveScreen();
-   for(int i=app.Layout.Zones.Count-1;i>=0;i--){
-    var z=app.Layout.Zones[i];if(z.ScreenName!=screen.DeviceName)continue;
-    var r=ZoneRect(z,canvas);
-    if(!Rectangle.Inflate(r,3,6).Contains(e.Location))continue;
-    if((ModifierKeys&Keys.Control)==Keys.Control){app.ToggleSelection(z);Invalidate();if(onSelectionChanged!=null)onSelectionChanged();return;}
-    if(!app.IsSelected(z)||app.ActiveTargets().Count>1){app.SelectSingle(z);if(onSelectionChanged!=null)onSelectionChanged();}
-    if(!z.Locked){app.PushUndo();dragging=z;start=e.Location;initial=r;resize=e.X>=r.Right-IosTheme.S(12)&&e.Y>=r.Bottom-IosTheme.S(12);Capture=true;Cursor=resize?Cursors.SizeNWSE:Cursors.SizeAll;}
-    Invalidate();return;
-   }
+   bool hitFrame;
+   var z=HitTestSimulatedZone(app,screen,canvas,e.Location,out hitFrame);
+   if(z==null)return;
+   var r=ZoneRect(z,canvas);
+   if((ModifierKeys&Keys.Control)==Keys.Control){app.ToggleSelection(z);Invalidate();if(onSelectionChanged!=null)onSelectionChanged();return;}
+   if(!app.IsSelected(z)||app.ActiveTargets().Count>1){app.SelectSingle(z);if(onSelectionChanged!=null)onSelectionChanged();}
+   if(hitFrame&&!z.Locked){app.PushUndo();dragging=z;start=e.Location;initial=r;resize=e.X>=r.Right-IosTheme.S(12)&&e.Y>=r.Bottom-IosTheme.S(12);Capture=true;Cursor=resize?Cursors.SizeNWSE:Cursors.SizeAll;}
+   Invalidate();
   }
 
   protected override void OnMouseMove(MouseEventArgs e){
@@ -269,8 +381,9 @@ namespace DesktopZones {
 
  internal class AppearanceMiniPreview:Control {
   readonly Controller app;
-  internal AppearanceMiniPreview(Controller controller){
-   app=controller;DoubleBuffered=true;
+  readonly Action onSelectionChanged;
+  internal AppearanceMiniPreview(Controller controller,Action selectionChanged=null){
+   app=controller;onSelectionChanged=selectionChanged;DoubleBuffered=true;
    SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.ResizeRedraw|ControlStyles.UserPaint,true);
   }
   Screen ActiveScreen(){
@@ -281,15 +394,44 @@ namespace DesktopZones {
    }
    return Screen.PrimaryScreen;
   }
-  protected override void OnPaint(PaintEventArgs e){
-   var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-   using(var bg=new SolidBrush(IosTheme.CardBg))g.FillRectangle(bg,ClientRectangle);
+  internal Rectangle CanvasRect(){
    var screen=ActiveScreen();
    double aspect=(double)screen.WorkingArea.Width/Math.Max(1,screen.WorkingArea.Height);
    int w=Math.Max(40,Width-1), h=(int)Math.Round(w/aspect);
    if(h>Height-1){h=Math.Max(30,Height-1);w=(int)Math.Round(h*aspect);}
-   var canvas=new Rectangle((Width-w)/2,(Height-h)/2,w,h);
-   PreviewCanvas.DrawSimulatedScreen(g,app,screen,canvas,true);
+   return new Rectangle((Width-w)/2,(Height-h)/2,w,h);
+  }
+  internal bool SelectAt(Point pt,bool toggleMulti){
+   bool hitFrame;
+   var z=PreviewCanvas.HitTestSimulatedZone(app,ActiveScreen(),CanvasRect(),pt,out hitFrame);
+   if(z==null)return false;
+   if(toggleMulti)app.ToggleSelection(z);
+   else if(!app.IsSelected(z)||app.ActiveTargets().Count>1)app.SelectSingle(z);
+   else return true;
+   Invalidate();
+   if(onSelectionChanged!=null)onSelectionChanged();
+   return true;
+  }
+  protected override void OnMouseDown(MouseEventArgs e){
+   base.OnMouseDown(e);
+   if(e.Button!=MouseButtons.Left)return;
+   SelectAt(e.Location,(ModifierKeys&Keys.Control)==Keys.Control);
+  }
+  protected override void OnMouseMove(MouseEventArgs e){
+   base.OnMouseMove(e);
+   bool hitFrame;
+   var hit=PreviewCanvas.HitTestSimulatedZone(app,ActiveScreen(),CanvasRect(),e.Location,out hitFrame);
+   var target=hit!=null?Cursors.Hand:Cursors.Default;
+   if(Cursor!=target)Cursor=target;
+  }
+  protected override void OnMouseLeave(EventArgs e){
+   base.OnMouseLeave(e);
+   if(Cursor!=Cursors.Default)Cursor=Cursors.Default;
+  }
+  protected override void OnPaint(PaintEventArgs e){
+   var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
+   using(var bg=new SolidBrush(IosTheme.CardBg))g.FillRectangle(bg,ClientRectangle);
+   try{PreviewCanvas.DrawSimulatedScreen(g,app,ActiveScreen(),CanvasRect(),true);}catch{}
   }
  }
 
@@ -309,13 +451,49 @@ namespace DesktopZones {
 
   // Page 0: Zones & Layout
   PreviewCanvas preview;
+  Action layoutZonePreview;
   IosButton p0ToggleHiddenBtn, p0DupBtn, p0SelAllBtn, p0RemoveBtn;
   Panel zoneListHost;
   IosCard p0SingleCard, p0MultiCard;
   CleanTextBox nameBox, subtitleBox;
   CleanDropdown screenBox, batchScreenBox;
   StableNumeric xBox, yBox, wBox, hBox;
-  IosSwitch lockSwitch, hideZoneSwitch;
+  sealed class CapsuleIconBtn:Control {
+   internal readonly string Key;
+   bool selected, hover;
+   internal bool Selected {get{return selected;}set{if(selected!=value){selected=value;Invalidate();}}}
+   internal CapsuleIconBtn(string key,string tip,ToolTip tt){
+    Key=key;
+    Size=new Size(IosTheme.S(28),IosTheme.S(28));
+    Cursor=Cursors.Hand;
+    DoubleBuffered=true;
+    SetStyle(ControlStyles.AllPaintingInWmPaint|ControlStyles.OptimizedDoubleBuffer|ControlStyles.UserPaint|ControlStyles.SupportsTransparentBackColor,true);
+    BackColor=Color.Transparent;
+    if(tt!=null)tt.SetToolTip(this,tip);
+   }
+   protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hover=true;Invalidate();}
+   protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hover=false;Invalidate();}
+   protected override void OnPaint(PaintEventArgs e){
+    var g=e.Graphics;g.SmoothingMode=SmoothingMode.AntiAlias;
+    var r=new RectangleF(1f,1f,Width-2.5f,Height-2.5f);
+    using(var p=IosTheme.RoundedRect(r,IosTheme.Sf(7f))){
+     Color fill=selected?Color.FromArgb(26,47,111,237):(hover?Color.FromArgb(14,0,0,0):Color.FromArgb(250,251,253));
+     using(var b=new SolidBrush(fill))g.FillPath(b,p);
+     Color border=selected?IosTheme.Accent:(hover?Color.FromArgb(90,0,0,0):IosTheme.Border);
+     using(var pen=new Pen(border,selected?1.5f:1f))g.DrawPath(pen,p);
+    }
+    float inset=IosTheme.Sf(6f);
+    var ir=new RectangleF(inset,inset,Width-inset*2f,Height-inset*2f);
+    CapsuleIcons.Draw(g,Key,ir,selected?IosTheme.Accent:IosTheme.TextPrimary,IosTheme.DpiScale,0.95f);
+   }
+  }
+
+  IosSwitch lockSwitch, hideZoneSwitch, collapsedSwitch, showCapsuleIconSwitch, capsuleLockSwitch, autoCollapseSwitch;
+  IosSegment zoneModeSeg, capsuleStyleSeg, capsuleCornerSeg, capsuleLengthSeg, capsuleSnapSeg, expandFollowSeg, expandTriggerSeg, contentViewSeg;
+  readonly List<CapsuleIconBtn> capsuleIconBtns=new List<CapsuleIconBtn>();
+  readonly ToolTip iconToolTip=new ToolTip{InitialDelay=220,ReshowDelay=100};
+  Panel portalGroupPanel, portalFolderRow, portalStyleRow, portalShapeRow, portalShowIconRow, portalIconPickerRow, portalCollapseRow, portalFollowRow, portalDragRow, portalCapsuleLockRow, portalInteractRow, portalAutoCollapseRow;
+  Label portalPathSubLabel;
   Label multiBadgeLabel;
 
   // Page 1: Appearance & Glass
@@ -379,10 +557,9 @@ namespace DesktopZones {
    AutoScaleMode=AutoScaleMode.None;
 
    var work=Screen.PrimaryScreen.WorkingArea;
-   int targetW=Math.Min(work.Width-48,IosTheme.S(920));
-   int targetH=Math.Min(work.Height-48,IosTheme.S(660));
-   Size=new Size(targetW,targetH);
-   MinimumSize=new Size(IosTheme.S(780),IosTheme.S(540));
+   MinimumSize=MinimumForWorkArea(work,IosTheme.DpiScale);
+   Size=new Size(Math.Max(MinimumSize.Width,Math.Min(work.Width-48,IosTheme.S(920))),
+    Math.Max(MinimumSize.Height,Math.Min(work.Height-48,IosTheme.S(660))));
 
    Font=IosTheme.F(13f);
    BackColor=IosTheme.CanvasBg;
@@ -413,6 +590,25 @@ namespace DesktopZones {
    dpiRelayoutTimer.Start();
   }
 
+  internal static Size MinimumForWorkArea(Rectangle work,float dpiScale){
+   return new Size(Math.Max(1,Math.Min(work.Width,(int)Math.Round(780*dpiScale))),
+    Math.Max(1,Math.Min(work.Height,(int)Math.Round(540*dpiScale))));
+  }
+
+  Screen ScreenForSelection(){
+   var zone=app.ActiveTargets().FirstOrDefault();
+   return (zone==null?null:Screen.AllScreens.FirstOrDefault(s=>s.DeviceName==zone.ScreenName))??Screen.PrimaryScreen;
+  }
+
+  void FitSettingsWindow(){
+   if(isMaximized||isFullScreen||WindowState!=FormWindowState.Normal)return;
+   var work=Screen.FromControl(this).WorkingArea;
+   MinimumSize=MinimumForWorkArea(work,IosTheme.DpiScale);
+   int width=Math.Min(work.Width,Width),height=Math.Min(work.Height,Height);
+   Bounds=new Rectangle(Math.Max(work.Left,Math.Min(Left,work.Right-width)),
+    Math.Max(work.Top,Math.Min(Top,work.Bottom-height)),width,height);
+  }
+
   protected override void OnHandleCreated(EventArgs e){
    base.OnHandleCreated(e);
    Native.ApplyRoundedWindow(Handle);
@@ -430,19 +626,15 @@ namespace DesktopZones {
 
   protected override void OnShown(EventArgs e){
    base.OnShown(e);
+   if(Screen.AllScreens.Any(s=>s.Bounds.IntersectsWith(Bounds)))FitSettingsWindow();
    LayoutPageStack(activePage);
    PerformLayout();
    Invalidate(true);
-   Update();
-   var t=new System.Windows.Forms.Timer{Interval=80};
-   t.Tick+=delegate{
-    t.Stop();t.Dispose();
+   BeginInvoke((Action)delegate{
     if(IsDisposed)return;
     LayoutPageStack(activePage);
     Invalidate(true);
-    Update();
-   };
-   t.Start();
+   });
   }
 
   protected override void Dispose(bool disposing){
@@ -487,6 +679,7 @@ namespace DesktopZones {
    var next=Rectangle.FromLTRB(l,t,r,b);
    if(next!=Bounds){
     Bounds=next;
+    FitSettingsWindow();
     LayoutPageStack(activePage);
    }
   }
@@ -508,6 +701,7 @@ namespace DesktopZones {
     if(!restoreBounds.IsEmpty)Bounds=restoreBounds;
    }
    SyncWindowChromeState();
+   FitSettingsWindow();
   }
 
   internal void ToggleFullScreen(){
@@ -521,6 +715,7 @@ namespace DesktopZones {
     if(!restoreBounds.IsEmpty)Bounds=restoreBounds;
    }
    SyncWindowChromeState();
+   FitSettingsWindow();
   }
 
   void SyncWindowChromeState(){
@@ -641,6 +836,7 @@ namespace DesktopZones {
       SyncWindowChromeState();
      }
      Native.ReleaseCapture();Native.SendMessage(Handle,0x00A1,(IntPtr)2,IntPtr.Zero);
+     FitSettingsWindow();
     }
    };
   }
@@ -691,7 +887,7 @@ namespace DesktopZones {
 
   void BuildShell(){
    // Left sidebar (#F4F4F6) — mirrors the reference Antigravity Settings sidebar 1:1
-   sidebar=new Panel{Dock=DockStyle.Left,Width=IosTheme.S(212),BackColor=IosTheme.SidebarBg,Padding=new Padding(IosTheme.S(12),IosTheme.S(14),IosTheme.S(12),IosTheme.S(12))};
+   sidebar=new ClipPanel{Dock=DockStyle.Left,Width=IosTheme.S(212),BackColor=IosTheme.SidebarBg,Padding=new Padding(IosTheme.S(12),IosTheme.S(14),IosTheme.S(12),IosTheme.S(12))};
    sidebar.Paint+=delegate(object s,PaintEventArgs e){
     using(var pen=new Pen(IosTheme.Border,1f))e.Graphics.DrawLine(pen,sidebar.Width-1,0,sidebar.Width-1,sidebar.Height);
     using(var wpen=new Pen(IosTheme.WindowBorder,1f)){
@@ -764,7 +960,7 @@ namespace DesktopZones {
    sidebar.Controls.Add(footer);
 
    // Right main pane (#FFFFFF pure white)
-   mainPane=new Panel{Dock=DockStyle.Fill,BackColor=IosTheme.CanvasBg,Padding=new Padding(0,1,1,1)};
+   mainPane=new ClipPanel{Dock=DockStyle.Fill,BackColor=IosTheme.CanvasBg,Padding=new Padding(0,1,1,1)};
    mainPane.Paint+=delegate(object s,PaintEventArgs e){
     using(var wpen=new Pen(IosTheme.WindowBorder,1f)){
      e.Graphics.DrawLine(wpen,0,0,mainPane.Width,0);
@@ -774,7 +970,7 @@ namespace DesktopZones {
    };
 
    // Top drag strip with calm minimal —, □ (maximize/fullscreen), and × window buttons
-   topDragBar=new Panel{Dock=DockStyle.Top,Height=IosTheme.S(84),BackColor=IosTheme.CanvasBg};
+   topDragBar=new ClipPanel{Dock=DockStyle.Top,Height=IosTheme.S(84),BackColor=IosTheme.CanvasBg};
    EnableDragMove(topDragBar);
    var minBtn=MakeWindowIconBtn("min",delegate{WindowState=FormWindowState.Minimized;});
    maxBtn=MakeWindowIconBtn("max",delegate{ToggleMaximize();});
@@ -800,7 +996,7 @@ namespace DesktopZones {
    topDragBar.Controls.AddRange(new Control[]{minBtn,maxBtn,closeBtn,headerTitle,headerSubtitle,headerBadge});
 
    for(int i=0;i<6;i++){
-    pages[i]=new Panel{Dock=DockStyle.Fill,BackColor=IosTheme.CanvasBg,Visible=false};
+    pages[i]=new ClipPanel{Dock=DockStyle.Fill,BackColor=IosTheme.CanvasBg,Visible=false};
     scrollers[i]=new SmoothScrollPanel{Dock=DockStyle.Fill};
     int idx=i;
     scrollers[i].Resize+=delegate{LayoutPageStack(idx);};
@@ -829,7 +1025,7 @@ namespace DesktopZones {
    else if(ContainsAny(low,"网格","参考线","双击","交互","grid","guide","double","interact"))SelectPage(3);
    else if(ContainsAny(low,"快捷","热键","退出","关闭","打开","壁纸","隐藏","shortcut","hotkey","quit","exit","close","open","wallpaper","hide"))SelectPage(4);
    else if(ContainsAny(low,"语言","开机","自启","内存","性能","释放","截图","language","startup","memory","ram","trim"))SelectPage(5);
-   else if(ContainsAny(low,"分区","布局","位置","对齐","锁定","多选","zone","layout","align","lock"))SelectPage(0);
+   else if(ContainsAny(low,"分区","布局","位置","对齐","锁定","多选","折叠","胶囊","传送门","文件夹","收起","展开","zone","layout","align","lock","capsule","portal","collapse","fold","folder"))SelectPage(0);
   }
 
   static bool ContainsAny(string text,params string[] keys){
@@ -1001,10 +1197,10 @@ namespace DesktopZones {
    p0ToggleHiddenBtn.Click+=delegate{app.ToggleHidden();};
    actionBar.Controls.AddRange(new Control[]{editDeskBtn,viewDeskBtn,p0ToggleHiddenBtn});
 
-   previewCard.Resize+=delegate{
+   layoutZonePreview=delegate{
     int pad=IosTheme.S(14);
     int pw=Math.Max(IosTheme.S(240),previewCard.Width-pad*2);
-    var scr=Screen.PrimaryScreen;
+    var scr=ScreenForSelection();
     double aspect=(double)scr.WorkingArea.Width/Math.Max(1,scr.WorkingArea.Height);
     int ph=(int)Math.Round(pw/aspect);
     preview.SetBounds(pad,pad,pw,ph);
@@ -1012,6 +1208,7 @@ namespace DesktopZones {
     int neededH=actionBar.Bottom+pad;
     if(previewCard.Height!=neededH){previewCard.Height=neededH;if(!layingOut)LayoutPageStack(0);}
    };
+   previewCard.Resize+=delegate{layoutZonePreview();};
    previewCard.Controls.AddRange(new Control[]{preview,actionBar});
 
    var listTitle=MakeSectionTitle(Ui.Text("桌面分区","Desktop Zones"),18);
@@ -1040,7 +1237,7 @@ namespace DesktopZones {
    tbFlow.Controls.AddRange(new Control[]{addBtn,p0DupBtn,p0SelAllBtn,p0RemoveBtn});
    toolbar.Controls.Add(tbFlow);
 
-   zoneListHost=new Panel{Dock=DockStyle.Fill,BackColor=Color.Transparent};
+   zoneListHost=new ClipPanel{Dock=DockStyle.Fill,BackColor=Color.Transparent};
    listCard.Controls.Add(zoneListHost);
    listCard.Controls.Add(toolbar);
 
@@ -1096,11 +1293,161 @@ namespace DesktopZones {
     app.PushUndo();z.Hidden=hideZoneSwitch.Checked;app.Save();app.Render();RebuildZoneRows();preview.Invalidate();UpdateUndoButtons();
    };
 
+   // Batch 1 (Route A): Folder Portal Capsule Controls on Page 0
+   zoneModeSeg=new IosSegment(new[]{Ui.Text("常规框","Frame"),Ui.Text("文件夹胶囊","Folder Capsule")},new[]{ZoneModes.Frame,ZoneModes.Portal});
+   zoneModeSeg.SelectedIndexChanged+=delegate{
+    if(loading)return;
+    var z=app.ActiveTargets().FirstOrDefault();if(z==null)return;
+    string want=zoneModeSeg.SelectedValue;
+    if(want==ZoneModes.Portal&&z.ZoneMode!=ZoneModes.Portal){
+     if(!app.ConvertZoneToPortalInteractive(z,this)){LoadFields();}
+    }else if(want==ZoneModes.Frame&&z.ZoneMode==ZoneModes.Portal){
+     if(!app.RestorePortalToFrameInteractive(z,this)){LoadFields();}
+    }
+   };
+
+   var browseFolderBtn=new IosButton{Text=Ui.Text("选择目录…","Browse…"),Height=IosTheme.S(28),Kind=IosButtonKind.Secondary};
+   browseFolderBtn.Width=FitPillWidth(browseFolderBtn.Text,82);
+   browseFolderBtn.Click+=delegate{PickPortalFolder();};
+   var archiveNowBtn=new IosButton{Text=Ui.Text("收编框内图标","Archive Icons"),Height=IosTheme.S(28),Kind=IosButtonKind.Primary};
+   archiveNowBtn.Width=FitPillWidth(archiveNowBtn.Text,96);
+   archiveNowBtn.Click+=delegate{var z=app.ActiveTargets().FirstOrDefault();if(z!=null)app.ConvertZoneToPortalInteractive(z,this);};
+   var folderBtns=new Panel{Height=IosTheme.S(30),BackColor=Color.Transparent};
+   browseFolderBtn.Location=new Point(0,1);
+   archiveNowBtn.Location=new Point(browseFolderBtn.Right+IosTheme.S(6),1);
+   folderBtns.Width=archiveNowBtn.Right+2;
+   folderBtns.Controls.AddRange(new Control[]{browseFolderBtn,archiveNowBtn});
+   portalFolderRow=MakeSettingRow(Ui.Text("绑定文件夹目录","Bound Folder"),Ui.Text("点击胶囊时展开浏览此目录","Opens this folder inside the drawer"),folderBtns,true);
+   foreach(Control c in portalFolderRow.Controls){
+    var lbl=c as Label;
+    if(lbl!=null&&lbl.Text==Ui.Text("点击胶囊时展开浏览此目录","Opens this folder inside the drawer")){portalPathSubLabel=lbl;break;}
+   }
+
+   capsuleStyleSeg=new IosSegment(new[]{Ui.Text("标题胶囊 (38px)","Title Pill"),Ui.Text("方形小图标 (56px)","Square Icon")},new[]{CapsuleStyles.Pill,CapsuleStyles.Icon});
+   capsuleStyleSeg.SelectedIndexChanged+=delegate{
+    if(loading)return;var z=app.ActiveTargets().FirstOrDefault();if(z==null)return;
+    app.PushUndo();z.CapsuleStyle=capsuleStyleSeg.SelectedValue;app.Save();app.Render();preview.Invalidate();UpdateUndoButtons();
+   };
+   portalStyleRow=MakeSettingRow(Ui.Text("收起态外观","Collapsed Shape"),Ui.Text("切换 38px 紧凑标题胶囊条或方形玻璃框","Choose compact 38px title bar or square glass box"),capsuleStyleSeg,true);
+
+   capsuleCornerSeg=new IosSegment(new[]{Ui.Text("圆角","Round"),Ui.Text("方框","Square")},new[]{CapsuleCorners.Round,CapsuleCorners.Square});
+   capsuleCornerSeg.SelectedIndexChanged+=delegate{
+    if(loading)return;var z=app.ActiveTargets().FirstOrDefault();if(z==null)return;
+    app.PushUndo();z.CapsuleCorner=capsuleCornerSeg.SelectedValue;app.Save();app.Render();preview.Invalidate();UpdateUndoButtons();
+   };
+   capsuleLengthSeg=new IosSegment(new[]{Ui.Text("短","Short"),Ui.Text("中","Med"),Ui.Text("长","Long")},new[]{CapsuleLengths.Short,CapsuleLengths.Medium,CapsuleLengths.Long});
+   capsuleLengthSeg.SelectedIndexChanged+=delegate{
+    if(loading)return;var z=app.ActiveTargets().FirstOrDefault();if(z==null)return;
+    app.PushUndo();z.CapsuleLength=capsuleLengthSeg.SelectedValue;app.Save();app.Render();preview.Invalidate();UpdateUndoButtons();
+   };
+   var shapeWrap=new Panel{Height=IosTheme.S(30),BackColor=Color.Transparent};
+   capsuleCornerSeg.Location=new Point(0,0);
+   capsuleLengthSeg.Location=new Point(capsuleCornerSeg.Right+IosTheme.S(8),0);
+   shapeWrap.Width=capsuleLengthSeg.Right+2;
+   shapeWrap.Controls.AddRange(new Control[]{capsuleCornerSeg,capsuleLengthSeg});
+   portalShapeRow=MakeSettingRow(Ui.Text("胶囊形状与长度","Shape & Length"),Ui.Text("切换圆角或方角正方形框，并按标题调节短/中/长","Round or square corners, plus short/medium/long width"),shapeWrap,true);
+
+   showCapsuleIconSwitch=new IosSwitch();
+   showCapsuleIconSwitch.CheckedChanged+=delegate{
+    if(loading)return;var z=app.ActiveTargets().FirstOrDefault();if(z==null)return;
+    app.PushUndo();z.ShowCapsuleIcon=showCapsuleIconSwitch.Checked;app.Save();app.Render();
+    portalIconPickerRow.Visible=z.ShowCapsuleIcon;
+    RelayoutPortalGroup();preview.Invalidate();UpdateUndoButtons();
+   };
+   portalShowIconRow=MakeSettingRow(Ui.Text("显示胶囊图标","Show Capsule Icon"),Ui.Text("关闭后保持纯文字胶囊；开启后可自选统一极简图标","Off for pure text; on to choose a unified minimal icon"),showCapsuleIconSwitch,true);
+
+   var iconStrip=new Panel{Height=IosTheme.S(28),BackColor=Color.Transparent};
+   capsuleIconBtns.Clear();
+   int ix=0, iconGap=IosTheme.S(4);
+   foreach(var def in CapsuleIcons.All){
+    string key=def.Key;
+    var btn=new CapsuleIconBtn(key,Ui.Text(def.ZhName,def.EnName),iconToolTip);
+    btn.Location=new Point(ix,0);
+    btn.Click+=delegate{
+     if(loading)return;var z=app.ActiveTargets().FirstOrDefault();if(z==null)return;
+     app.PushUndo();z.ShowCapsuleIcon=true;z.CapsuleIcon=key;app.Save();app.Render();
+     foreach(var ob in capsuleIconBtns)ob.Selected=(ob.Key==key);
+     preview.Invalidate();UpdateUndoButtons();
+    };
+    capsuleIconBtns.Add(btn);
+    iconStrip.Controls.Add(btn);
+    ix+=btn.Width+iconGap;
+   }
+   iconStrip.Width=Math.Max(40,ix-iconGap+2);
+   portalIconPickerRow=MakeSettingRow(Ui.Text("胶囊图标样式","Icon Style"),Ui.Text("风格统一的极简线框图标","Unified minimalist stroke icons"),iconStrip,true);
+
+   collapsedSwitch=new IosSwitch();
+   collapsedSwitch.CheckedChanged+=delegate{
+    if(loading)return;var z=app.ActiveTargets().FirstOrDefault();if(z==null)return;
+    if(z.ZoneMode==ZoneModes.Portal){
+     if(app.Capsules!=null)app.Capsules.ToggleZoneCollapse(z);
+     else{app.PushUndo();z.Collapsed=collapsedSwitch.Checked;app.Save();}
+    }
+    RebuildZoneRows();preview.Invalidate();UpdateUndoButtons();
+   };
+   portalCollapseRow=MakeSettingRow(Ui.Text("当前已折叠收起","Collapsed Now"),Ui.Text("切换桌面上的折叠与展开状态（不影响文件夹内容）","Toggle collapsed vs expanded drawer on desktop"),collapsedSwitch,true);
+
+   expandFollowSeg=new IosSegment(new[]{Ui.Text("固定于原分区位","Original Zone"),Ui.Text("追随胶囊位置","Follow Capsule")},new[]{"fixed","follow"});
+   expandFollowSeg.SelectedIndexChanged+=delegate{
+    if(loading)return;var z=app.ActiveTargets().FirstOrDefault();if(z==null)return;
+    app.PushUndo();z.ExpandFollowsCapsule=(expandFollowSeg.SelectedValue=="follow");app.Save();app.Render();UpdateUndoButtons();
+   };
+   portalFollowRow=MakeSettingRow(Ui.Text("展开位置策略","Expand Anchor"),Ui.Text("固定于原位时，移动胶囊不影响展开位置与大小","Keep original zone geometry even when capsule moves"),expandFollowSeg,true);
+
+   capsuleSnapSeg=new IosSegment(new[]{Ui.Text("自由移动","Free Move"),Ui.Text("对齐吸附","Snap Align")},new[]{"free","snap"});
+   capsuleSnapSeg.SelectedIndexChanged+=delegate{
+    if(loading)return;var z=app.ActiveTargets().FirstOrDefault();if(z==null)return;
+    app.PushUndo();z.CapsuleSnap=(capsuleSnapSeg.SelectedValue=="snap");app.Save();app.Render();UpdateUndoButtons();
+   };
+   portalDragRow=MakeSettingRow(Ui.Text("移动胶囊方式","Capsule Drag"),Ui.Text("拖动收起态胶囊时自由停放或对齐网格吸附","Free drag or snap align to desktop grid and zones"),capsuleSnapSeg,true);
+
+   capsuleLockSwitch=new IosSwitch();
+   capsuleLockSwitch.CheckedChanged+=delegate{
+    if(loading)return;var z=app.ActiveTargets().FirstOrDefault();if(z==null)return;
+    app.PushUndo();z.CapsuleLocked=capsuleLockSwitch.Checked;app.Save();app.Render();UpdateUndoButtons();
+   };
+   portalCapsuleLockRow=MakeSettingRow(Ui.Text("固定胶囊位置","Lock Capsule Position"),Ui.Text("开启后锁定桌面胶囊坐标，防止误拖移动","Prevent dragging the collapsed capsule on desktop"),capsuleLockSwitch,true);
+
+   expandTriggerSeg=new IosSegment(new[]{Ui.Text("点击展开","Click"),Ui.Text("悬停展开","Hover")},new[]{ExpandTriggers.Click,ExpandTriggers.Hover});
+   expandTriggerSeg.SelectedIndexChanged+=delegate{
+    if(loading)return;var z=app.ActiveTargets().FirstOrDefault();if(z==null)return;
+    app.PushUndo();z.ExpandTrigger=expandTriggerSeg.SelectedValue;app.Save();app.Render();UpdateUndoButtons();
+   };
+   contentViewSeg=new IosSegment(new[]{Ui.Text("图标网格","Grid"),Ui.Text("紧凑列表","List")},new[]{ContentViews.Grid,ContentViews.List});
+   contentViewSeg.SelectedIndexChanged+=delegate{
+    if(loading)return;var z=app.ActiveTargets().FirstOrDefault();if(z==null)return;
+    app.PushUndo();z.ContentView=contentViewSeg.SelectedValue;app.Save();app.Render();UpdateUndoButtons();
+   };
+   var interactWrap=new Panel{Height=IosTheme.S(30),BackColor=Color.Transparent};
+   expandTriggerSeg.Location=new Point(0,0);
+   contentViewSeg.Location=new Point(expandTriggerSeg.Right+IosTheme.S(8),0);
+   interactWrap.Width=contentViewSeg.Right+2;
+   interactWrap.Controls.AddRange(new Control[]{expandTriggerSeg,contentViewSeg});
+   portalInteractRow=MakeSettingRow(Ui.Text("触发与内容视图","Trigger & View"),Ui.Text("展开方式与抽屉内文件排列样式","Trigger behavior and drawer layout"),interactWrap,true);
+
+   autoCollapseSwitch=new IosSwitch();
+   autoCollapseSwitch.CheckedChanged+=delegate{
+    if(loading)return;var z=app.ActiveTargets().FirstOrDefault();if(z==null)return;
+    app.PushUndo();z.AutoCollapse=autoCollapseSwitch.Checked;app.Save();app.Render();UpdateUndoButtons();
+   };
+   portalAutoCollapseRow=MakeSettingRow(Ui.Text("失焦自动收起","Auto-Collapse Outside Click"),Ui.Text("打开文件或点击桌面其他区域后自动缩回胶囊","Collapse back automatically after launching an item or clicking outside"),autoCollapseSwitch,true);
+
+   portalGroupPanel=new ClipPanel{Dock=DockStyle.Top,BackColor=Color.Transparent};
+   Panel[] pRows={portalFolderRow,portalStyleRow,portalShapeRow,portalShowIconRow,portalIconPickerRow,portalCollapseRow,portalFollowRow,portalDragRow,portalCapsuleLockRow,portalInteractRow,portalAutoCollapseRow};
+   int pgH=0;
+   for(int i=pRows.Length-1;i>=0;i--){
+    portalGroupPanel.Controls.Add(pRows[i]);
+    if(pRows[i].Visible)pgH+=pRows[i].Height;
+   }
+   portalGroupPanel.Height=pgH;
+
    FinishCard(p0SingleCard,
     MakeSettingRow(Ui.Text("名称","Name"),null,nameBox,true),
     MakeSettingRow(Ui.Text("极简副标题","Subtitle"),Ui.Text("显示在分区底角的淡色备注（留空隐藏）","Subtle corner note inside the zone"),subtitleBox,true),
     MakeSettingRow(Ui.Text("所属屏幕","Display"),null,screenBox,true),
     geomRow,
+    MakeSettingRow(Ui.Text("分区交互形态","Zone Behavior"),Ui.Text("常规框保留原生桌面图标；文件夹胶囊支持缩成小图标点击展开","Frame sits below native icons; Folder Capsule folds to a compact launcher"),zoneModeSeg,true),
+    portalGroupPanel,
     MakeSettingRow(Ui.Text("锁定位置","Lock Position"),Ui.Text("开启后在桌面调整模式中防止误拖","Prevent accidental dragging in edit mode"),lockSwitch,true),
     MakeSettingRow(Ui.Text("暂时隐藏此分区","Temporarily Hide"),Ui.Text("保留配置，暂时不显示在桌面上","Keep zone settings while hiding it on desktop"),hideZoneSwitch,false)
    );
@@ -1168,6 +1515,7 @@ namespace DesktopZones {
     int idx=i;var z=app.Layout.Zones[i];
     var row=new IosZoneRow(z){Selected=app.IsSelected(z),ShowBottomDivider=(i<app.Layout.Zones.Count-1),Location=new Point(0,y),Width=Math.Max(200,zoneListHost.Width),Anchor=AnchorStyles.Top|AnchorStyles.Left|AnchorStyles.Right};
     row.LocateClicked+=delegate{app.FlashZone(z);};
+    row.CollapseClicked+=delegate{if(app.Capsules!=null)app.Capsules.ToggleZoneCollapse(z);RebuildZoneRows();preview.Invalidate();};
     row.MouseDown+=delegate(object s,MouseEventArgs e){
      if(e.Button!=MouseButtons.Left)return;
      if((ModifierKeys&Keys.Control)==Keys.Control){app.ToggleSelection(z);lastClickedZoneIndex=idx;}
@@ -1268,13 +1616,13 @@ namespace DesktopZones {
   void BuildPage1Appearance(){
    // Sticky top bar pinned cleanly inside page 1 above the scroller:
    // Left: multi-select zone pills; Right: 16:10 simulated computer screen aligned cleanly on all 4 sides
-   p1StickyHost=new Panel{Dock=DockStyle.Top,Height=IosTheme.S(172),BackColor=IosTheme.CanvasBg};
+   p1StickyHost=new ClipPanel{Dock=DockStyle.Top,Height=IosTheme.S(236),BackColor=IosTheme.CanvasBg};
    p1StickyHost.Paint+=delegate(object s,PaintEventArgs e){
     using(var pen=new Pen(IosTheme.Separator,1f))e.Graphics.DrawLine(pen,ContentLeftX(p1StickyHost.Width),p1StickyHost.Height-1,ContentLeftX(p1StickyHost.Width)+ContentWidth(p1StickyHost.Width),p1StickyHost.Height-1);
    };
    p1StickyCard=new IosCard{BackColor=IosTheme.CanvasBg};
    p1PillBar=new FlowLayoutPanel{FlowDirection=FlowDirection.LeftToRight,WrapContents=true,BackColor=Color.Transparent};
-   miniPreview=new AppearanceMiniPreview(app);
+   miniPreview=new AppearanceMiniPreview(app,delegate{SyncSelectionUi();});
    p1StickyCard.Controls.AddRange(new Control[]{p1PillBar,miniPreview});
    p1StickyHost.Controls.Add(p1StickyCard);
    p1StickyHost.Resize+=delegate{LayoutStickyAppearanceBar();};
@@ -1449,11 +1797,13 @@ namespace DesktopZones {
     Text=TaskbarManager.IsAvailable?Ui.Text("已就绪：便携版组件已安装，可直接在下方配置 7 大场景状态","Ready: Portable component installed; configure all 7 states below"):Ui.Text("点击右侧按钮自动下载、解压并启动 TranslucentTB（无需手动打开网页）","Click to automatically download, extract & start TranslucentTB"),
     AutoSize=true,Font=IosTheme.F(11.3f),ForeColor=IosTheme.TextSecondary,BackColor=Color.Transparent
    };
-   tbInstallBtn.Click+=delegate{
+   var tbImportBtn=new IosButton{Text=Ui.Text("导入便携 ZIP","Import Portable ZIP"),Kind=IosButtonKind.Secondary,Height=IosTheme.S(30)};
+   tbImportBtn.Width=FitPillWidth(tbImportBtn.Text,100);
+   Action<string> installComponent=delegate(string localPackage){
     if(TaskbarManager.IsInstalling)return;
     tbInstallBtn.Enabled=false;
-    tbInstallBtn.Text=Ui.Text("正在自动安装…","Installing…");
-    tbInstallBtn.Width=FitPillWidth(tbInstallBtn.Text,126);
+    tbImportBtn.Enabled=false;
+    tbInstallBtn.Text=Ui.Text("正在安装…","Installing…");
     TaskbarManager.InstallPortableAsync(
      delegate(string msg){
       if(!IsDisposed&&IsHandleCreated)BeginInvoke((Action)delegate{
@@ -1466,6 +1816,7 @@ namespace DesktopZones {
       if(!IsDisposed&&IsHandleCreated)BeginInvoke((Action)delegate{
        if(IsDisposed)return;
        tbInstallBtn.Enabled=true;
+       tbImportBtn.Enabled=true;
        tbInstallBtn.Text=TaskbarManager.IsAvailable?Ui.Text("更新 / 重装组件","Update / Reinstall"):Ui.Text("一键自动安装并运行","One-Click Install & Run");
        tbInstallBtn.Kind=TaskbarManager.IsAvailable?IosButtonKind.Secondary:IosButtonKind.Primary;
        tbInstallBtn.Width=FitPillWidth(tbInstallBtn.Text,136);
@@ -1482,17 +1833,27 @@ namespace DesktopZones {
         UpdateTaskbarControlsEnabled();
        }
       });
-     });
+     },localPackage);
    };
-   var installRow=new Panel{Height=IosTheme.S(60),Dock=DockStyle.Top,BackColor=Color.Transparent};
+   tbInstallBtn.Click+=delegate{installComponent(null);};
+   tbImportBtn.Click+=delegate{
+    using(var dialog=new OpenFileDialog{Filter=Ui.Text("官方 TranslucentTB 便携 ZIP (*.zip)|*.zip","Official TranslucentTB portable ZIP (*.zip)|*.zip"),CheckFileExists=true}){
+     if(dialog.ShowDialog(this)==DialogResult.OK)installComponent(dialog.FileName);
+    }
+   };
+   var installRow=new Panel{Height=IosTheme.S(108),Dock=DockStyle.Top,BackColor=Color.Transparent};
    var instTitle=new Label{Text=Ui.Text("TranslucentTB 组件（自动化安装）","TranslucentTB Component (Automated)"),AutoSize=true,Font=IosTheme.F(13f),ForeColor=IosTheme.TextPrimary,BackColor=Color.Transparent};
-   installRow.Controls.AddRange(new Control[]{instTitle,tbInstallStatusLbl,tbInstallBtn});
+   installRow.Controls.AddRange(new Control[]{instTitle,tbInstallStatusLbl,tbInstallBtn,tbImportBtn});
    installRow.Resize+=delegate{
     int padX=IosTheme.S(16);
-    int topY=(installRow.Height-instTitle.Height-tbInstallStatusLbl.Height-IosTheme.S(3))/2;
+    int topY=IosTheme.S(8);
     instTitle.Location=new Point(padX,topY);
     tbInstallStatusLbl.Location=new Point(padX,topY+instTitle.Height+IosTheme.S(3));
-    tbInstallBtn.Location=new Point(installRow.Width-tbInstallBtn.Width-padX,(installRow.Height-tbInstallBtn.Height)/2);
+    tbInstallStatusLbl.AutoSize=false;
+    tbInstallStatusLbl.Size=new Size(Math.Max(1,installRow.Width-2*padX),IosTheme.S(36));
+    int buttonsY=installRow.Height-tbInstallBtn.Height-IosTheme.S(8);
+    tbInstallBtn.Location=new Point(padX,buttonsY);
+    tbImportBtn.Location=new Point(tbInstallBtn.Right+IosTheme.S(10),buttonsY);
    };
    installRow.Paint+=delegate(object s,PaintEventArgs e){
     using(var pen=new Pen(IosTheme.Separator,1f))e.Graphics.DrawLine(pen,IosTheme.S(16),installRow.Height-1,installRow.Width-IosTheme.S(16),installRow.Height-1);
@@ -1662,21 +2023,28 @@ namespace DesktopZones {
   void LayoutStickyAppearanceBar(){
    if(p1StickyHost==null||p1StickyCard==null)return;
    int cw=ContentWidth(p1StickyHost.Width), cx=ContentLeftX(p1StickyHost.Width);
-   int cardH=IosTheme.S(160);
+   int cardH=IosTheme.S(222);
    p1StickyCard.SetBounds(cx,IosTheme.S(2),cw,cardH);
    int pad=IosTheme.S(12), gap=IosTheme.S(14);
-   int scrH=cardH-pad*2;
-   var scr=Screen.PrimaryScreen;
+   int availH=cardH-pad*2;
+   var scr=ScreenForSelection();
    double aspect=(double)scr.WorkingArea.Width/Math.Max(1,scr.WorkingArea.Height);
-   int scrW=(int)Math.Round(scrH*aspect);
-   miniPreview.SetBounds(cw-pad-scrW,pad,scrW,scrH);
-   p1PillBar.SetBounds(pad,pad,Math.Max(IosTheme.S(140),miniPreview.Left-pad-gap),scrH);
+   int scrW=Math.Min((int)Math.Round(availH*aspect),(int)Math.Round(cw*0.54));
+   int scrH=Math.Min(availH,(int)Math.Round(scrW/aspect));
+   miniPreview.SetBounds(cw-pad-scrW,pad+(availH-scrH)/2,scrW,scrH);
+   p1PillBar.SetBounds(pad,pad,Math.Max(IosTheme.S(140),miniPreview.Left-pad-gap),availH);
   }
 
   void PopulateFonts(){
    var preferred=new[]{"黑体","微软雅黑","Microsoft YaHei UI","等线","宋体","楷体","Segoe UI","Arial"};
    var installed=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
-   try{foreach(var f in FontFamily.Families)if(!string.IsNullOrWhiteSpace(f.Name))installed.Add(f.Name);}catch{}
+   try{
+    foreach(var f in FontFamily.Families){
+     using(f){
+      if(!string.IsNullOrWhiteSpace(f.Name)&&(f.IsStyleAvailable(FontStyle.Regular)||f.IsStyleAvailable(FontStyle.Bold)))installed.Add(f.Name);
+     }
+    }
+   }catch(ArgumentException){}
    var list=new List<string>();
    foreach(var p in preferred)if(installed.Contains(p))list.Add(p);
    foreach(var name in installed.OrderBy(n=>n))if(!list.Contains(name))list.Add(name);
@@ -2151,6 +2519,8 @@ namespace DesktopZones {
   void SyncSelectionUi(){
    foreach(Control c in zoneListHost.Controls){var r=c as IosZoneRow;if(r!=null)r.Selected=app.IsSelected(r.ZoneRef);}
    LoadFields();LoadAppearanceFields();RebuildAppearancePills();
+   if(layoutZonePreview!=null)layoutZonePreview();
+   LayoutStickyAppearanceBar();
    UpdateHeaderBadge();preview.Invalidate();miniPreview.Invalidate();
   }
 
@@ -2160,6 +2530,17 @@ namespace DesktopZones {
     headerBadge.Text=Ui.Format("已多选 {0} 个分区","{0} zones selected",targets.Count);
     headerBadge.Visible=true;PositionHeaderBadge();
    }else headerBadge.Visible=false;
+  }
+
+  void RelayoutPortalGroup(){
+   if(portalGroupPanel==null||p0SingleCard==null)return;
+   int pgH=0;
+   foreach(Control row in portalGroupPanel.Controls)if(row.Visible)pgH+=row.Height;
+   portalGroupPanel.Height=pgH;
+   int cardH=4;
+   foreach(Control rc in p0SingleCard.Controls)if(rc.Visible)cardH+=rc.Height;
+   p0SingleCard.Height=cardH;
+   LayoutPageStack(0);
   }
 
   void LoadFields(){
@@ -2180,12 +2561,61 @@ namespace DesktopZones {
      yBox.SetQuiet((decimal)Math.Round(z.Y*100.0,1,MidpointRounding.AwayFromZero));
      wBox.SetQuiet((decimal)Math.Round(z.W*100.0,1,MidpointRounding.AwayFromZero));
      hBox.SetQuiet((decimal)Math.Round(z.H*100.0,1,MidpointRounding.AwayFromZero));
+     zoneModeSeg.SetQuietValue(ZoneModes.Normalize(z.ZoneMode));
+     bool isPortal=(ZoneModes.Normalize(z.ZoneMode)==ZoneModes.Portal);
+     portalGroupPanel.Visible=isPortal;
+     if(portalPathSubLabel!=null){
+      string rawP=(z.FolderPath??"").Trim();
+      if(string.IsNullOrEmpty(rawP))portalPathSubLabel.Text=Ui.Text("点击「选择目录…」绑定本地文件夹","Click Browse… to bind a local folder");
+      else if(rawP.Length>42)portalPathSubLabel.Text="..."+rawP.Substring(rawP.Length-39);
+      else portalPathSubLabel.Text=rawP;
+     }
+     capsuleStyleSeg.SetQuietValue(CapsuleStyles.Normalize(z.CapsuleStyle));
+     capsuleCornerSeg.SetQuietValue(CapsuleCorners.Normalize(z.CapsuleCorner));
+     capsuleLengthSeg.SetQuietValue(CapsuleLengths.Normalize(z.CapsuleLength));
+     showCapsuleIconSwitch.SetQuiet(z.ShowCapsuleIcon);
+     portalIconPickerRow.Visible=z.ShowCapsuleIcon;
+     string normIcon=CapsuleIcons.Normalize(z.CapsuleIcon);
+     foreach(var ob in capsuleIconBtns)ob.Selected=(ob.Key==normIcon);
+     collapsedSwitch.SetQuiet(z.Collapsed);
+     expandFollowSeg.SetQuietValue(z.ExpandFollowsCapsule?"follow":"fixed");
+     capsuleSnapSeg.SetQuietValue(z.CapsuleSnap?"snap":"free");
+     capsuleLockSwitch.SetQuiet(z.CapsuleLocked);
+     expandTriggerSeg.SetQuietValue(ExpandTriggers.Normalize(z.ExpandTrigger));
+     contentViewSeg.SetQuietValue(ContentViews.Normalize(z.ContentView));
+     autoCollapseSwitch.SetQuiet(z.AutoCollapse);
      lockSwitch.SetQuiet(z.Locked);hideZoneSwitch.SetQuiet(z.Hidden);
+     RelayoutPortalGroup();
     }else if(multi){
      multiBadgeLabel.Text=Ui.Format("已选中 {0} 个分区 — 批量对齐与状态","{0} zones selected — batch layout & status",targets.Count);
-    }else{p0SingleCard.Enabled=false;nameBox.InputText="";subtitleBox.InputText="";}
+    }else{
+     p0SingleCard.Enabled=false;nameBox.InputText="";subtitleBox.InputText="";
+     portalGroupPanel.Visible=false;
+     int cardH=4;foreach(Control rc in p0SingleCard.Controls)if(rc.Visible)cardH+=rc.Height;
+     p0SingleCard.Height=cardH;
+    }
     LayoutPageStack(0);
    }finally{loading=false;}
+  }
+
+  void PickPortalFolder(){
+   var z=app.ActiveTargets().FirstOrDefault();if(z==null)return;
+   using(var dlg=new FolderBrowserDialog{
+    Description=Ui.Text("选择要绑定到此折叠胶囊的本地文件夹","Select a local folder to bind to this capsule"),
+    SelectedPath=string.IsNullOrWhiteSpace(z.FolderPath)?IconLedgerStore.DefaultPortalFolderForZone(z):z.FolderPath
+   }){
+    if(dlg.ShowDialog(this)!=DialogResult.OK)return;
+    string reason;
+    if(!DesktopShellCatalog.IsSafePortalFolder(dlg.SelectedPath,out reason)){
+     MessageBox.Show(this,reason,Ui.Text("目录安全校验","Folder Safety Check"),MessageBoxButtons.OK,MessageBoxIcon.Warning);
+     return;
+    }
+    app.PushUndo();
+    z.FolderPath=dlg.SelectedPath;
+    z.ZoneMode=ZoneModes.Portal;
+    z.Normalize();
+    app.Save();app.Render();LoadFields();preview.Invalidate();UpdateUndoButtons();
+   }
   }
 
   void LoadAppearanceFields(){

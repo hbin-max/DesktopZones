@@ -194,5 +194,27 @@ namespace DesktopZones {
    try{shell=Activator.CreateInstance(t);t.InvokeMember("MinimizeAll",System.Reflection.BindingFlags.InvokeMethod,null,shell,null);}
    finally{if(shell!=null && Marshal.IsComObject(shell))Marshal.FinalReleaseComObject(shell);}
   }
+  internal static readonly IntPtr HWND_BOTTOM=new IntPtr(1);
+  internal static readonly IntPtr HWND_TOP=IntPtr.Zero;
+  [DllImport("user32.dll")] internal static extern bool DestroyIcon(IntPtr hIcon);
+  [DllImport("user32.dll")] internal static extern bool GetCursorPos(out POINT pt);
+  [DllImport("user32.dll")] internal static extern short GetAsyncKeyState(int vKey);
+  [StructLayout(LayoutKind.Sequential)] internal struct BITMAPINFOHEADER {
+   public uint biSize;
+   public int biWidth, biHeight;
+   public ushort biPlanes, biBitCount;
+   public uint biCompression, biSizeImage;
+   public int biXPelsPerMeter, biYPelsPerMeter;
+   public uint biClrUsed, biClrImportant;
+  }
+  [StructLayout(LayoutKind.Sequential)] internal struct BITMAPINFO {
+   public BITMAPINFOHEADER bmiHeader;
+  }
+  [DllImport("gdi32.dll")] internal static extern IntPtr CreateDIBSection(IntPtr hdc,ref BITMAPINFO pbmi,uint iUsage,out IntPtr ppvBits,IntPtr hSection,uint dwOffset);
+  [DllImport("kernel32.dll",EntryPoint="RtlZeroMemory")] internal static extern void ZeroMemory(IntPtr dest,UIntPtr size);
+  [DllImport("winmm.dll")] internal static extern uint timeBeginPeriod(uint period);
+  [DllImport("winmm.dll")] internal static extern uint timeEndPeriod(uint period);
+  [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
+  [DllImport("user32.dll")] internal static extern IntPtr WindowFromPoint(POINT pt);
  }
 }

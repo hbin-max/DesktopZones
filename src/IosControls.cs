@@ -366,18 +366,192 @@ namespace DesktopZones {
   }
   protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hovered=true;Invalidate();}
   protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hovered=false;Invalidate();}
+  sealed class DropdownPopup:Form {
+   readonly List<string> allItems;
+   readonly List<int> filteredIndices=new List<int>();
+   readonly ListBox listBox;
+   readonly TextBox filterBox;
+   readonly Action<int> onCommit;
+   readonly int initialSelected;
+   bool committed;
+   int hoverRow=-1;
+
+   internal DropdownPopup(List<string> sourceItems,int selectedIdx,Font font,int minWidth,Action<int> commitCallback){
+    allItems=sourceItems;
+    initialSelected=selectedIdx;
+    onCommit=commitCallback;
+    FormBorderStyle=FormBorderStyle.None;
+    ShowInTaskbar=false;
+    StartPosition=FormStartPosition.Manual;
+    TopMost=true;
+    BackColor=Color.White;
+    Font=font;
+    Padding=new Padding(1);
+
+    int rowH=Math.Max(26,IosTheme.S(30));
+    bool useSearch=allItems.Count>16;
+    int pad=IosTheme.S(6);
+    int topY=pad;
+    if(useSearch){
+     var searchHost=new Panel{Bounds=new Rectangle(pad,topY,minWidth-pad*2,IosTheme.S(28)),BackColor=IosTheme.PillBg};
+     filterBox=new TextBox{
+      BorderStyle=BorderStyle.None,
+      BackColor=IosTheme.PillBg,
+      ForeColor=IosTheme.TextPrimary,
+      Font=IosTheme.F(12f),
+      Bounds=new Rectangle(IosTheme.S(8),IosTheme.S(6),searchHost.Width-IosTheme.S(16),IosTheme.S(18))
+     };
+     filterBox.TextChanged+=delegate{RebuildFiltered();};
+     filterBox.KeyDown+=OnPopupKeyDown;
+     searchHost.Controls.Add(filterBox);
+     Controls.Add(searchHost);
+     topY=searchHost.Bottom+IosTheme.S(4);
+    }
+
+    int visRows=Math.Max(1,Math.Min(10,allItems.Count));
+    int listH=visRows*rowH;
+    listBox=new ListBox{
+     BorderStyle=BorderStyle.None,
+     DrawMode=DrawMode.OwnerDrawFixed,
+     ItemHeight=rowH,
+     IntegralHeight=false,
+     BackColor=Color.White,
+     ForeColor=IosTheme.TextPrimary,
+     Font=font,
+     Bounds=new Rectangle(1,topY,minWidth-2,listH)
+    };
+    listBox.DrawItem+=OnDrawItem;
+    listBox.MouseMove+=delegate(object s,MouseEventArgs e){
+     int r=listBox.IndexFromPoint(e.Location);
+     if(r!=hoverRow){hoverRow=r;listBox.Invalidate();}
+    };
+    listBox.MouseLeave+=delegate{if(hoverRow!=-1){hoverRow=-1;listBox.Invalidate();}};
+    listBox.MouseUp+=delegate(object s,MouseEventArgs e){
+     if(e.Button!=MouseButtons.Left)return;
+     int r=listBox.IndexFromPoint(e.Location);
+     if(r>=0&&r<filteredIndices.Count)CommitAndClose(filteredIndices[r]);
+    };
+    listBox.KeyDown+=OnPopupKeyDown;
+    Controls.Add(listBox);
+
+    ClientSize=new Size(minWidth,topY+listH+pad);
+    Paint+=delegate(object s,PaintEventArgs e){
+     using(var pen=new Pen(IosTheme.Border,1f))
+      e.Graphics.DrawRectangle(pen,0,0,ClientSize.Width-1,ClientSize.Height-1);
+    };
+    RebuildFiltered();
+    Deactivate+=delegate{if(!IsDisposed&&!committed)BeginInvoke((Action)delegate{if(!IsDisposed)Close();});};
+   }
+
+   protected override void OnShown(EventArgs e){
+    base.OnShown(e);
+    Native.ApplyRoundedWindow(Handle,true);
+    if(filterBox!=null)filterBox.Focus();
+    else listBox.Focus();
+   }
+
+   void OnPopupKeyDown(object sender,KeyEventArgs e){
+    if(e.KeyCode==Keys.Escape){e.Handled=true;Close();return;}
+    if(e.KeyCode==Keys.Enter){
+     int sel=listBox.SelectedIndex;
+     if(sel>=0&&sel<filteredIndices.Count){e.Handled=true;CommitAndClose(filteredIndices[sel]);}
+     else if(filteredIndices.Count>0){e.Handled=true;CommitAndClose(filteredIndices[0]);}
+     return;
+    }
+    if(sender==filterBox&&(e.KeyCode==Keys.Down||e.KeyCode==Keys.Up)&&filteredIndices.Count>0){
+     e.Handled=true;
+     int cur=listBox.SelectedIndex;
+     int next=e.KeyCode==Keys.Down?Math.Min(filteredIndices.Count-1,cur+1):Math.Max(0,cur-1);
+     listBox.SelectedIndex=next;
+    }
+   }
+
+   void RebuildFiltered(){
+    string q=filterBox!=null?(filterBox.Text??"").Trim():"";
+    filteredIndices.Clear();
+    listBox.BeginUpdate();
+    listBox.Items.Clear();
+    int selectRow=-1;
+    for(int i=0;i<allItems.Count;i++){
+     if(q.Length==0||allItems[i].IndexOf(q,StringComparison.OrdinalIgnoreCase)>=0){
+      if(i==initialSelected)selectRow=filteredIndices.Count;
+      filteredIndices.Add(i);
+      listBox.Items.Add(allItems[i]);
+     }
+    }
+    if(selectRow>=0&&selectRow<listBox.Items.Count)listBox.SelectedIndex=selectRow;
+    else if(listBox.Items.Count>0)listBox.SelectedIndex=0;
+    listBox.EndUpdate();
+   }
+
+   void OnDrawItem(object sender,DrawItemEventArgs e){
+    if(e.Index<0||e.Index>=filteredIndices.Count)return;
+    int origIdx=filteredIndices[e.Index];
+    bool isCurrent=(origIdx==initialSelected);
+    bool isActive=(e.Index==hoverRow)||((e.State&DrawItemState.Selected)==DrawItemState.Selected);
+    Color bg=isActive?IosTheme.PillBg:Color.White;
+    using(var b=new SolidBrush(bg))e.Graphics.FillRectangle(b,e.Bounds);
+    e.Graphics.TextRenderingHint=System.Drawing.Text.TextRenderingHint.ClearTypeGridFit;
+    if(isCurrent){
+     using(var cb=new SolidBrush(IosTheme.Accent))
+     using(var cf=IosTheme.F(11.5f,FontStyle.Bold))
+      e.Graphics.DrawString("✓",cf,cb,new RectangleF(e.Bounds.X+IosTheme.S(8),e.Bounds.Y,IosTheme.S(16),e.Bounds.Height),
+       new StringFormat{Alignment=StringAlignment.Near,LineAlignment=StringAlignment.Center});
+    }
+    var tr=new RectangleF(e.Bounds.X+IosTheme.S(26),e.Bounds.Y,Math.Max(20f,e.Bounds.Width-IosTheme.S(34)),e.Bounds.Height);
+    using(var tb=new SolidBrush(isCurrent?IosTheme.Accent:IosTheme.TextPrimary))
+    using(var sf=new StringFormat{Alignment=StringAlignment.Near,LineAlignment=StringAlignment.Center,Trimming=StringTrimming.EllipsisCharacter,FormatFlags=StringFormatFlags.NoWrap})
+     e.Graphics.DrawString(allItems[origIdx],Font,tb,tr,sf);
+   }
+
+   void CommitAndClose(int origIdx){
+    if(committed)return;
+    committed=true;
+    Close();
+    if(onCommit!=null)onCommit(origIdx);
+   }
+  }
+
+  DropdownPopup activePopup;
+  int lastClosedTick;
+
+  internal void OpenPopup(){OnClick(EventArgs.Empty);}
+
   protected override void OnClick(EventArgs e){
    base.OnClick(e);
    if(!Enabled||items.Count==0)return;
-   var menu=new ContextMenuStrip{Font=Font,ShowImageMargin=false,MaximumSize=new Size(IosTheme.S(260),IosTheme.S(320))};
-   for(int i=0;i<items.Count;i++){
-    int idx=i;
-    var mi=new ToolStripMenuItem(items[i]){Checked=(i==selectedIndex)};
-    mi.Click+=delegate{SelectedIndex=idx;};
-    menu.Items.Add(mi);
+   if(activePopup!=null&&!activePopup.IsDisposed){
+    activePopup.Close();
+    activePopup=null;
+    lastClosedTick=Environment.TickCount;
+    return;
    }
-   menu.Closed+=delegate{BeginInvoke((Action)delegate{menu.Dispose();});};
-   menu.Show(this,new Point(0,Height+2));
+   if(unchecked(Environment.TickCount-lastClosedTick)<180)return;
+   int popW=Math.Max(Width,IosTheme.S(220));
+   var popup=new DropdownPopup(items,selectedIndex,Font,popW,delegate(int idx){SelectedIndex=idx;});
+   activePopup=popup;
+   popup.Closed+=delegate{
+    if(activePopup==popup)activePopup=null;
+    lastClosedTick=Environment.TickCount;
+    popup.Dispose();
+   };
+   var scr=Screen.FromControl(this);
+   var pt=PointToScreen(new Point(0,Height+4));
+   if(pt.Y+popup.Height>scr.WorkingArea.Bottom){
+    int aboveY=PointToScreen(new Point(0,-popup.Height-4)).Y;
+    pt.Y=Math.Max(scr.WorkingArea.Top,aboveY);
+   }
+   pt.X=Math.Max(scr.WorkingArea.Left,Math.Min(scr.WorkingArea.Right-popup.Width,pt.X));
+   popup.Location=pt;
+   popup.Show(FindForm());
+  }
+
+  protected override void Dispose(bool disposing){
+   if(disposing&&activePopup!=null&&!activePopup.IsDisposed){
+    activePopup.Close();
+    activePopup=null;
+   }
+   base.Dispose(disposing);
   }
   protected override void OnPaint(PaintEventArgs e){
    var g=e.Graphics;
@@ -708,11 +882,12 @@ namespace DesktopZones {
   }
  }
 
- // Reference-style clean grouped zone list row with inline Locate pill button
+ // Reference-style clean grouped zone list row with inline Locate and Fold pills
  internal class IosZoneRow:Control {
-  bool selected, hovered, locateHovered;
+  bool selected, hovered, locateHovered, collapseHovered;
   internal Zone ZoneRef;
   internal event EventHandler LocateClicked;
+  internal event EventHandler CollapseClicked;
   internal bool Selected {get{return selected;} set{if(selected==value)return;selected=value;Invalidate();}}
   internal bool ShowBottomDivider=true;
   internal IosZoneRow(Zone z){
@@ -729,17 +904,32 @@ namespace DesktopZones {
    float lw=IosTheme.Sf(44f), lh=IosTheme.Sf(22f);
    return new RectangleF(checkX-lw-IosTheme.Sf(10f),(Height-lh)/2f,lw,lh);
   }
+  RectangleF CollapseRect(){
+   if(ZoneRef==null||ZoneRef.ZoneMode!=ZoneModes.Portal)return RectangleF.Empty;
+   var loc=LocateRect();
+   float cw=IosTheme.Sf(44f), ch=IosTheme.Sf(22f);
+   return new RectangleF(loc.Left-cw-IosTheme.Sf(6f),(Height-ch)/2f,cw,ch);
+  }
   protected override void OnMouseEnter(EventArgs e){base.OnMouseEnter(e);hovered=true;Invalidate();}
-  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hovered=false;locateHovered=false;Invalidate();}
+  protected override void OnMouseLeave(EventArgs e){base.OnMouseLeave(e);hovered=false;locateHovered=false;collapseHovered=false;Invalidate();}
   protected override void OnMouseMove(MouseEventArgs e){
    base.OnMouseMove(e);
    bool lh=LocateRect().Contains(e.Location);
-   if(lh!=locateHovered){locateHovered=lh;Invalidate();}
+   var cr=CollapseRect();
+   bool ch=!cr.IsEmpty&&cr.Contains(e.Location);
+   if(lh!=locateHovered||ch!=collapseHovered){locateHovered=lh;collapseHovered=ch;Invalidate();}
   }
   protected override void OnMouseDown(MouseEventArgs e){
-   if(e.Button==MouseButtons.Left&&LocateRect().Contains(e.Location)){
-    if(LocateClicked!=null)LocateClicked(this,EventArgs.Empty);
-    return;
+   if(e.Button==MouseButtons.Left){
+    var cr=CollapseRect();
+    if(!cr.IsEmpty&&cr.Contains(e.Location)){
+     if(CollapseClicked!=null)CollapseClicked(this,EventArgs.Empty);
+     return;
+    }
+    if(LocateRect().Contains(e.Location)){
+     if(LocateClicked!=null)LocateClicked(this,EventArgs.Empty);
+     return;
+    }
    }
    base.OnMouseDown(e);
   }
@@ -757,23 +947,34 @@ namespace DesktopZones {
     using(var sb=new SolidBrush(Color.FromArgb(255,ZoneRef.R,ZoneRef.G,ZoneRef.B)))g.FillEllipse(sb,dx,dy,d,d);
     using(var sp=new Pen(Color.FromArgb(55,0,0,0),0.9f))g.DrawEllipse(sp,dx,dy,d,d);
 
-    string meta=ZoneStyles.DisplayName(ZoneRef.Style);
+    string meta=(ZoneRef.ZoneMode==ZoneModes.Portal?(Ui.Text("胶囊 · ","Capsule · ")):"")+ZoneStyles.DisplayName(ZoneRef.Style);
     if(ZoneRef.Locked)meta+=" · "+Ui.Text("已锁定","Locked");
     if(ZoneRef.Hidden)meta+=" · "+Ui.Text("已隐藏","Hidden");
 
     float checkR=IosTheme.Sf(16f), checkX=Width-checkR-IosTheme.Sf(16f), checkY=(Height-checkR)/2f;
     var locR=LocateRect();
-    float metaW=IosTheme.Sf(122f);
-    var titleRect=new RectangleF(dx+d+IosTheme.Sf(11f),0,Math.Max(60f,locR.Left-metaW-(dx+d+IosTheme.Sf(20f))),Height);
+    var colR=CollapseRect();
+    float rightEdge=colR.IsEmpty?locR.Left:colR.Left;
+    float metaW=IosTheme.Sf(142f);
+    var titleRect=new RectangleF(dx+d+IosTheme.Sf(11f),0,Math.Max(60f,rightEdge-metaW-(dx+d+IosTheme.Sf(20f))),Height);
     using(var sf=new StringFormat{Alignment=StringAlignment.Near,LineAlignment=StringAlignment.Center,Trimming=StringTrimming.EllipsisCharacter,FormatFlags=StringFormatFlags.NoWrap})
     using(var tb=new SolidBrush(ZoneRef.Hidden?IosTheme.TextMuted:IosTheme.TextPrimary))
      g.DrawString(ZoneRef.Name,Font,tb,titleRect,sf);
 
-    var metaRect=new RectangleF(locR.Left-metaW-IosTheme.Sf(8f),0,metaW,Height);
+    var metaRect=new RectangleF(rightEdge-metaW-IosTheme.Sf(8f),0,metaW,Height);
     using(var msf=new StringFormat{Alignment=StringAlignment.Far,LineAlignment=StringAlignment.Center,Trimming=StringTrimming.EllipsisCharacter,FormatFlags=StringFormatFlags.NoWrap})
     using(var mf=IosTheme.F(11.3f))
     using(var mb=new SolidBrush(IosTheme.TextMuted))
      g.DrawString(meta,mf,mb,metaRect,msf);
+
+    if(!colR.IsEmpty){
+     using(var cp2=IosTheme.RoundedRect(colR,colR.Height/2f))
+     using(var cb2=new SolidBrush(collapseHovered?IosTheme.SelectTint:IosTheme.PillBg))g.FillPath(cb2,cp2);
+     using(var cf=IosTheme.F(11f))
+     using(var ctb=new SolidBrush(IosTheme.Accent))
+     using(var csf=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,FormatFlags=StringFormatFlags.NoWrap})
+      g.DrawString(ZoneRef.Collapsed?Ui.Text("展开","Open"):Ui.Text("收起","Fold"),cf,ctb,colR,csf);
+    }
 
     // Inline Locate pill button (inspired by ClearDesk Component Manager)
     using(var lp=IosTheme.RoundedRect(locR,locR.Height/2f))

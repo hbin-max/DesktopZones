@@ -4,11 +4,19 @@
 
 <p align="center"><a href="https://github.com/hbin-max/DesktopZones/releases/latest/download/DesktopZones-Windows-x64.zip"><strong>Download DesktopZones for Windows x64</strong></a></p>
 
-<p align="center"><strong>Give your Windows desktop clarity, depth, and order.</strong><br>Draw interactive optical-glass zones between your wallpaper and real desktop icons, complete with custom materials, integrated taskbar transparency, global hotkeys, and a tiny background footprint.</p>
+<p align="center"><strong>Organize your Windows desktop in glass zones and collapsible folder capsules.</strong><br>Keep native desktop icons visible, or archive selected items into a compact drawer you can expand when needed.</p>
 
 <p align="center"><a href="#product-walkthrough">Walkthrough</a> · <a href="#why-desktopzones">Why DesktopZones</a> · <a href="#what-you-can-do">Features</a> · <a href="#zone-styles-and-taskbar-control">Styles &amp; Taskbar</a> · <a href="#global-shortcuts">Shortcuts</a> · <a href="#quick-start">Quick start</a> · <a href="#sign-in-backup-and-exit">Sign-in &amp; Backup</a> · <a href="#development">Development</a></p>
 
 ## Product walkthrough
+
+### v2.0 update demo
+
+https://github.com/user-attachments/assets/6e8b5ca6-5707-4fda-aef3-c36536e0b51d
+
+[Download the 40-second v2.0 demo](https://github.com/hbin-max/DesktopZones/releases/download/v2.0.0/DesktopZones-v2.0-demo.mp4) · [Cover image](https://github.com/hbin-max/DesktopZones/releases/download/v2.0.0/DesktopZones-v2.0-poster.png)
+
+### Original product walkthrough
 
 https://github.com/user-attachments/assets/cca78371-107e-4f09-809f-2e8834ae2995
 
@@ -16,11 +24,21 @@ https://github.com/user-attachments/assets/cca78371-107e-4f09-809f-2e8834ae2995
 - **4K Stylized Cover Image**: [poster.png (3840×2160)](https://github.com/hbin-max/DesktopZones/blob/9a6cc35cc6add22a191a1597eff20847c96185b7/promo/out/poster.png)
 - **Promo Source & Assets**: The motion source and assets are available in the [archived promo directory](https://github.com/hbin-max/DesktopZones/tree/9a6cc35cc6add22a191a1597eff20847c96185b7/promo/).
 
+## What's new in v2.0
+
+- **Collapsible folder capsules.** Turn a zone into a searchable drawer with grid and list views. Customize the collapsed shape, icon, size and anchor, or pin the drawer open. Select capsules directly in the Settings preview, including capsules moved away from their original frame.
+- **Archive and restore.** Move files into capsules by drag and drop, hold **Ctrl** to copy, and use the ledger to return moved items to their original folders. Cross-volume folder moves are supported. Desktop icon positions are restored when Explorer permits it, with a notice if automatic arrangement prevents placement.
+- **Display and rendering fixes.** Improved transitions into and out of desktop editing, font fallbacks, low-memory rendering, grid snapping with sparse icons, and Settings sizing on small or highly scaled displays. Wallpaper Engine fallback matches monitor identities to keep previews separate.
+- **Safer desktop integration.** Restore affected icon and taskbar visibility after an interrupted Pure Wallpaper session. The optional TranslucentTB integration leaves standalone instances running and accepts an official portable ZIP. Sign-in startup remains enabled by default.
+- **Windows x64 installer.** Download the ZIP, extract it and run `DesktopZones-Setup.exe`. The installer runs per user and preserves existing layout data on reinstall.
+
+[Full v2.0.0 release notes and assets](https://github.com/hbin-max/DesktopZones/releases/tag/v2.0.0)
+
 ## Why DesktopZones
 
 Once desktop icons pile up, important projects and shortcuts quickly get lost over busy wallpapers—while heavy organizers often consume hundreds of megabytes of RAM or hijack your Windows Desktop folder.
 
-**DesktopZones works as a non-invasive layer**: zones are rendered strictly between your wallpaper and the native Explorer icon layer (`SysListView32`). Moving, hiding, or uninstalling DesktopZones never alters or moves your real files. When you close Settings, UI caches are disposed and the working set is trimmed automatically for minimal background memory use.
+Regular zones render between the wallpaper and Explorer's native desktop icons. Files move only when you explicitly archive them or drag them into a capsule in move mode. Closing Settings releases its UI resources.
 
 ## What you can do
 
@@ -105,14 +123,16 @@ First launch registers two tasks for the current Windows user: the main app laun
 
 ### Optional TranslucentTB Component
 
-You can trigger automatic portable download from Settings, or download the Windows x64 portable release from [TranslucentTB Releases](https://github.com/TranslucentTB/TranslucentTB/releases) and extract it into `data\integrations\TranslucentTB` next to `DesktopZones.exe` (`tools\TranslucentTB` is also supported). Quit any standalone TranslucentTB instance first so DesktopZones can manage it exclusively. Redistributed upstream under [GPL-3.0](https://github.com/TranslucentTB/TranslucentTB/blob/release/LICENSE.md).
+Use the automatic installer in Settings or choose **Import Portable ZIP** and select the official x64 package. DesktopZones leaves standalone TranslucentTB instances running. To switch to DesktopZones-managed styling, first quit the standalone instance from its own tray menu. [TranslucentTB releases](https://github.com/TranslucentTB/TranslucentTB/releases) · [Upstream GPL-3.0 license](https://github.com/TranslucentTB/TranslucentTB/blob/release/LICENSE.md)
 
 ## Repository layout
 
 ```text
 DesktopZones/
-├── src/               # Core C# source (WinForms / GDI+ / Win32 APIs / 78 self-tests)
+├── src/               # Core C# source and self-tests
+├── installer/         # Per-user Windows installer source
 ├── build.ps1          # One-command build script (zero NuGet dependencies)
+├── package.ps1        # Build setup executable and ZIP
 ├── README.md          # English documentation
 ├── README.zh-CN.md    # Simplified Chinese documentation
 └── LICENSE            # MIT License
@@ -129,7 +149,7 @@ Get-Content .\build\selftest-result.txt
 if ($test.ExitCode -ne 0) { throw 'DesktopZones self-test failed.' }
 ```
 
-Self-test mode executes **78 automated checks** without touching sign-in scheduled tasks, covering: layout serialization & `.bak` recovery, lossless 0–100% alpha conversions, `SysListView32` grid calibration, title measurement & wrapping, all 6 visual styles, TranslucentTB 7-state settings JSON generation, multi-monitor snapshots, 5 grid template non-overlap guarantees, wallpaper smart palettes, undo/redo snapshots, and scheduled task definitions.
+Self-tests cover layout persistence, grid alignment, caption and font handling, capsule transitions and preview selection, file archiving, and wallpaper monitor mapping. Run `.\package.ps1` to build the installer ZIP.
 
 ## License
 
