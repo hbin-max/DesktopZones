@@ -10,6 +10,20 @@ namespace DesktopZones {
   internal static void Run(){var log=new StringBuilder();int passed=0;string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"selftest-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
    Action<bool,string> check=delegate(bool ok,string message){if(!ok)throw new Exception("FAIL: "+message);passed++;log.AppendLine("PASS: "+message);};
    try{
+    using(var missing=Ui.CreateFont("DesktopZonesMissing-"+Guid.NewGuid().ToString("N"),20,FontStyle.Bold,GraphicsUnit.Pixel))
+    using(var invalid=Ui.CreateFont(null,float.NaN,FontStyle.Regular,GraphicsUnit.Pixel)){
+     check(missing.Size>0&&missing.Bold&&invalid.Size>0,"font fallback preserves usable style and guards invalid size");
+    }
+    var red=new WallpaperEngine.DisplayIdentity("display-A","//?/DISPLAY#fixture-A");
+    var blue=new WallpaperEngine.DisplayIdentity("display-B","//?/DISPLAY#fixture-B");
+    string wallpaperConfig="{\"fixture\":{\"general\":{\"user\":{\"monitormap\":{\"//?/DISPLAY#fixture-A\":{\"location\":1},\"//?/DISPLAY#fixture-B\":{\"location\":0}}},\"wallpaperconfig\":{\"selectedwallpapers\":{\"Monitor0\":{\"file\":\"blue.png\"},\"Monitor1\":{\"file\":\"red.png\"}}}}}}";
+    var regularOrder=WallpaperEngine.ResolveSelections(wallpaperConfig,"fixture",new[]{red,blue});
+    var reversed=WallpaperEngine.ResolveSelections(wallpaperConfig,"fixture",new[]{blue,red});
+    check(regularOrder["display-A"]=="red.png"&&regularOrder["display-B"]=="blue.png"&&reversed["display-A"]=="red.png"&&reversed["display-B"]=="blue.png","Wallpaper Engine managed locations follow stable display identities even when enumerated in reverse");
+    var unplugged=WallpaperEngine.ResolveSelections(wallpaperConfig,"fixture",new[]{blue,new WallpaperEngine.DisplayIdentity("display-C","unmapped")});
+    check(unplugged.Count==1&&unplugged["display-B"]=="blue.png"&&!unplugged.ContainsKey("display-C"),"unmapped displays never borrow Monitor0");
+    var ambiguous=WallpaperEngine.ResolveSelections(wallpaperConfig.Replace("\"location\":1","\"location\":0"),"fixture",new[]{red,blue});
+    check(ambiguous.Count==0,"ambiguous Wallpaper Engine aliases cannot put the same unintended image on two displays");
     var z=new Zone{X=double.NaN,Y=-20,W=5,H=double.PositiveInfinity,Alpha=999,R=-5,Name=""};z.Normalize();check(z.X>=0&&z.Y>=0&&z.W<=1&&z.X+z.W<=1&&z.Y+z.H<=1,"invalid and out-of-bounds geometry normalized");check(z.Alpha==220&&z.R==0&&z.Name==Ui.Text("未命名分区","Untitled zone"),"invalid appearance normalized");
     var languagePath=Path.Combine(root,"language.txt");
     check(Ui.ReadPreference(languagePath)==Ui.Auto,"missing language preference follows Windows");
@@ -235,6 +249,291 @@ namespace DesktopZones {
     var snapBack=Layout.DeserializeZones(snapJson);
     check(snapBack.Count==rich.Zones.Count&&snapBack[0].Subtitle=="每周五整理"&&snapBack[0].Style==ZoneStyles.Liquid,"undo/redo zone snapshot serialization round-trip");
 
+    // Batch 1: Folder Portal Capsule & Icon Ledger automated checks
+    check(rich.Zones[0].ZoneMode==ZoneModes.Frame&&rich.Zones[0].CapsuleStyle==CapsuleStyles.Pill,"legacy zone defaults to Frame mode and 38px Pill capsule style");
+
+    var portalZone=new Zone{
+     Name="工程资料",ZoneMode=ZoneModes.Portal,FolderPath=Path.Combine(root,"PortalDocs"),
+     Collapsed=true,CapsuleStyle=CapsuleStyles.Pill,ExpandTrigger=ExpandTriggers.Hover,
+     ContentView=ContentViews.List,AutoCollapse=false,CapsuleX=0.82,CapsuleY=0.78
+    };
+    var pWrap=new Layout();pWrap.Zones.Add(portalZone);
+    var pBack=Store.Deserialize(Store.Serialize(pWrap));
+    var pz=pBack.Zones[0];
+    check(pz.ZoneMode==ZoneModes.Portal&&pz.Collapsed&&pz.CapsuleStyle==CapsuleStyles.Pill&&pz.ExpandTrigger==ExpandTriggers.Hover&&pz.ContentView==ContentViews.List&&!pz.AutoCollapse&&Math.Abs(pz.CapsuleX-0.82)<0.001,"portal zone fields persist accurately");
+
+    var scr=Screen.PrimaryScreen;
+    var cornerCol=new Rectangle(scr.WorkingArea.Right-64,scr.WorkingArea.Bottom-38,64,38);
+    var expCorner=CapsuleWindow.ComputeExpandedBounds(scr,cornerCol,new Size(420,340),1.0f);
+    check(scr.WorkingArea.Contains(expCorner),"expanded drawer flips inward at bottom-right corner without clipping outside WorkingArea");
+
+    string badReason;
+    check(!DesktopShellCatalog.IsSafePortalFolder("C:\\",out badReason),"folder validator blocks drive root C:\\");
+    check(!DesktopShellCatalog.IsSafePortalFolder("\\\\server\\share",out badReason),"folder validator blocks UNC network path");
+    check(!DesktopShellCatalog.IsSafePortalFolder(Environment.GetFolderPath(Environment.SpecialFolder.Windows),out badReason),"folder validator blocks Windows directory");
+    check(DesktopShellCatalog.IsSafePortalFolder(Path.Combine(root,"SafeDocs"),out badReason),"folder validator allows valid user subfolder");
+
+    var ledger=new IconLedgerStore(Path.Combine(root,"icon-ledger.json"));
+    string srcDesk=Path.Combine(root,"FakeDesktop"), dstPortal=Path.Combine(root,"PortalDest");
+    Directory.CreateDirectory(srcDesk);Directory.CreateDirectory(dstPortal);
+    string f1=Path.Combine(srcDesk,"doc.txt"), collision=Path.Combine(dstPortal,"doc.txt");
+    File.WriteAllText(f1,"hello");File.WriteAllText(collision,"existing");
+    var capItem=new ShellItemInfo{ZoneId=portalZone.Id,DisplayName="doc.txt",FilePath=f1,ParsingName=f1,CanMoveToPortal=true,DesktopX=120,DesktopY=240};
+    int sk;string err;
+    int moved=ledger.ArchiveItemsIntoFolder(portalZone,new[]{capItem},dstPortal,out sk,out err);
+    check(moved==1&&sk==0&&!File.Exists(f1)&&File.ReadAllText(collision)=="existing"&&File.Exists(Path.Combine(dstPortal,"doc (2).txt")),"archive moves file safely without overwriting existing target name");
+    System.Collections.Generic.List<IconRestoreTarget> pendingPos;
+    int rest=ledger.RestoreArchivedItems(portalZone.Id,out pendingPos,out err);
+    check(rest==1&&File.Exists(f1)&&!File.Exists(Path.Combine(dstPortal,"doc (2).txt"))&&pendingPos!=null&&pendingPos.Count==1&&pendingPos[0].DesktopX==120&&pendingPos[0].DesktopY==240,"ledger restores archived file back cleanly with recorded desktop coordinates");
+
+    string corruptLedger=Path.Combine(root,"corrupt-ledger.json");
+    var cLedger=new IconLedgerStore(corruptLedger);
+    var d1=new IconLedgerDocument();d1.Entries.Add(new IconLedgerEntry{ZoneId="z1",DisplayName="ok"});cLedger.Save(d1);
+    var d2=new IconLedgerDocument();d2.Entries.Add(new IconLedgerEntry{ZoneId="z2",DisplayName="v2"});cLedger.Save(d2);
+    File.WriteAllText(corruptLedger,"{bad json");
+    var recLedger=cLedger.Read();
+    check(recLedger.Entries.Count==1&&recLedger.Entries[0].ZoneId=="z1","corrupt icon ledger recovers previous backup automatically");
+
+    string capDir=Path.Combine(root,"Cap300");
+    Directory.CreateDirectory(capDir);
+    for(int n=0;n<305;n++)File.WriteAllText(Path.Combine(capDir,"f_"+n.ToString("D3")+".txt"),"");
+    bool trunc;
+    var listed=DesktopShellCatalog.EnumerateFolder(capDir,DesktopShellCatalog.MaxFolderItems,out trunc);
+    check(listed.Count==300&&trunc,"folder enumeration caps cleanly at 300 items and reports truncation");
+
+    var deskScan=DesktopShellCatalog.CaptureDesktopItems();
+    check(deskScan!=null,"desktop shell catalog reads live desktop list view without P/Invoke errors");
+
+    var zBox=new Rectangle(100,100,200,200);
+    check(DesktopShellCatalog.IsItemInsideZone(zBox,new Rectangle(120,120,80,80)),"zone containment accepts icon whose center is inside zone");
+    check(DesktopShellCatalog.IsItemInsideZone(zBox,new Rectangle(50,120,100,100)),"zone containment accepts edge-straddling icon with 50 percent overlap");
+    check(DesktopShellCatalog.IsItemInsideZone(zBox,new Rectangle(40,120,100,100)),"zone containment accepts boundary icon at exact 40 percent overlap threshold");
+    check(!DesktopShellCatalog.IsItemInsideZone(zBox,new Rectangle(39,120,100,100)),"zone containment skips outside-leaning icon below 40 percent overlap");
+
+    string uDesk=Path.Combine(root,"UserDesk"), pDesk=Path.Combine(root,"PublicDesk"), mixDst=Path.Combine(root,"MixPortal");
+    Directory.CreateDirectory(uDesk);Directory.CreateDirectory(pDesk);Directory.CreateDirectory(mixDst);
+    string uSame=Path.Combine(uDesk,"shared.lnk"), pSame=Path.Combine(pDesk,"shared.lnk");
+    File.WriteAllText(uSame,"user");File.WriteAllText(pSame,"public");
+    var zMix=new Zone{Name="MixZone"};
+    var lMix=new IconLedgerStore(Path.Combine(root,"mix-ledger.json"));
+    int mixSk;string mixErr;
+    int mixMoved=lMix.ArchiveItemsIntoFolder(zMix,new[]{
+     new ShellItemInfo{ZoneId=zMix.Id,DisplayName="shared",FilePath=uSame,CanMoveToPortal=true,DesktopX=132,DesktopY=654},
+     new ShellItemInfo{ZoneId=zMix.Id,DisplayName="shared",FilePath=pSame,CanMoveToPortal=true,IsPublicDesktop=true,DesktopX=247,DesktopY=654}
+    },mixDst,IntPtr.Zero,out mixSk,out mixErr);
+    System.Collections.Generic.List<IconRestoreTarget> mixPending;
+    int mixRestored=lMix.RestoreArchivedItems(zMix.Id,IntPtr.Zero,out mixPending,out mixErr);
+    check(mixMoved==2&&mixSk==0&&mixRestored==2&&File.ReadAllText(uSame)=="user"&&File.ReadAllText(pSame)=="public"&&mixPending.Count==2,
+     "user and public desktop items with identical names archive without batch collision and restore to original roots");
+
+    string shSrcDir=Path.Combine(root,"ShSrc"), shDstDir=Path.Combine(root,"ShDst");
+    Directory.CreateDirectory(shSrcDir);Directory.CreateDirectory(shDstDir);
+    string shSrc=Path.Combine(shSrcDir,"tool.lnk"), shDst=Path.Combine(shDstDir,"tool.lnk");
+    File.WriteAllText(shSrc,"lnk");
+    string shErr;
+    int shMoved=DesktopShellCatalog.TryShellMoveBatch(new[]{new DesktopShellCatalog.ShellMovePair{SourcePath=shSrc,DestPath=shDst}},IntPtr.Zero,out shErr);
+    check(shMoved==1&&File.Exists(shDst)&&!File.Exists(shSrc),"IFileOperation batch helper moves shell items cleanly");
+
+    using(var animCtrl=new Controller(new Layout())){
+     var animZ=new Zone{
+      Name="动画测试",ZoneMode=ZoneModes.Portal,FolderPath=capDir,Style=ZoneStyles.Liquid,
+      Collapsed=true,CapsuleStyle=CapsuleStyles.Pill,CapsuleX=0.05,CapsuleY=0.08,X=0.05,Y=0.08,W=0.25,H=0.32
+     };
+     using(var cw=new CapsuleWindow(animCtrl,animZ,Screen.PrimaryScreen)){
+      var hUnused=cw.Handle;
+      cw.RenderSurface();
+      cw.Show();
+      var collapsedSize=cw.CurrentScreenBounds.Size;
+      cw.Expand();
+      check(!animZ.Collapsed&&cw.IsAnimating,"capsule expand starts smooth time-driven transition cleanly");
+      var swAnim=System.Diagnostics.Stopwatch.StartNew();
+      while(cw.IsAnimating&&swAnim.ElapsedMilliseconds<1200){Application.DoEvents();System.Threading.Thread.Sleep(5);}
+      check(!cw.IsAnimating&&cw.CurrentScreenBounds.Width>=collapsedSize.Width&&cw.CurrentScreenBounds.Height>collapsedSize.Height,"capsule finishes expanding to full drawer size smoothly");
+      cw.Collapse();
+      swAnim.Restart();
+      System.Threading.Thread.Sleep(45);
+      Application.DoEvents();
+      cw.Expand(); // mid-collapse reversal
+      check(!animZ.Collapsed&&cw.IsAnimating,"mid-collapse expand reverses direction smoothly from current frame");
+      swAnim.Restart();
+      while(cw.IsAnimating&&swAnim.ElapsedMilliseconds<1200){Application.DoEvents();System.Threading.Thread.Sleep(5);}
+      check(!cw.IsAnimating&&cw.IsExpanded,"mid-animation reversal settles cleanly in expanded state");
+      cw.Collapse();
+      check(animZ.Collapsed&&cw.IsAnimating,"capsule collapse starts smooth EaseInOut transition");
+      swAnim.Restart();
+      int midCollapseSamples=0;
+      int expandedWidth=cw.TargetExpandedBounds.Width;
+      while(cw.IsAnimating&&swAnim.ElapsedMilliseconds<1200){
+       Application.DoEvents();
+       if(cw.IsAnimating){
+        int wNow=cw.CurrentScreenBounds.Width;
+        if(wNow>collapsedSize.Width+20&&wNow<expandedWidth-20)midCollapseSamples++;
+       }
+       System.Threading.Thread.Sleep(25);
+      }
+      check(midCollapseSamples>=2,"capsule collapse smoothly shrinks through intermediate frames ("+midCollapseSamples+" mid samples)");
+      check(!cw.IsAnimating&&!cw.IsExpanded&&cw.CurrentScreenBounds==cw.AnchorCollapsedBounds,"capsule collapse completes cleanly at collapsed bounds");
+     }
+    }
+
+    using(var host=new Form{StartPosition=FormStartPosition.Manual,Location=new Point(-32000,-32000),ShowInTaskbar=false,Size=new Size(320,120)}){
+     var dd=new CleanDropdown(180);
+     var bigFonts=new System.Collections.Generic.List<string>();
+     for(int fi=0;fi<1000;fi++)bigFonts.Add("Font Family "+fi);
+     dd.SetItems(bigFonts);
+     dd.SetQuietIndex(5);
+     host.Controls.Add(dd);
+     host.Show();
+     var ddSw=System.Diagnostics.Stopwatch.StartNew();
+     dd.OpenPopup();
+     Application.DoEvents();
+     ddSw.Stop();
+     check(ddSw.ElapsedMilliseconds<500,"1000-font dropdown opens instantaneously without UI freeze ("+ddSw.ElapsedMilliseconds+"ms)");
+     host.Close();
+    }
+
+    // Decoupled ExpandFollowsCapsule + spatial grid preservation + cross-screen Expand/Collapse transition
+    {
+     var dScr=Screen.PrimaryScreen;
+     var dz=new Zone{
+      Id="z-decouple",Name="工作台",
+      X=0.05,Y=0.10,W=0.35,H=0.45,
+      ZoneMode=ZoneModes.Portal,Collapsed=true,
+      CapsuleStyle=CapsuleStyles.Pill,ExpandFollowsCapsule=false,
+      TitleFont="SimHei",TitleSize=22,TitleAlign="center"
+     };
+     dz.SetCapsuleFromPixels(new Point(dScr.WorkingArea.Right-180,dScr.WorkingArea.Bottom-90),dScr);
+     var cPx=new Rectangle(dz.CapsulePixelOrigin(dScr,new Size(152,38)),new Size(152,38));
+     int bodyOffY;
+     var origFrame=CapsuleWindow.ComputeOriginalZoneFrame(dScr,dz,1f,out bodyOffY);
+     var expectedOrig=new Rectangle(dScr.Bounds.X+origFrame.X,dScr.Bounds.Y+origFrame.Y,Math.Min(dScr.Bounds.Width,origFrame.Width),Math.Min(dScr.Bounds.Height,origFrame.Height));
+     var fixedExp=CapsuleWindow.ComputeExpandedBounds(dScr,dz,cPx,1f);
+     check(fixedExp==expectedOrig&&bodyOffY>0,"ExpandFollowsCapsule=false keeps expanded panel aligned to original Overlay frame including header ("+fixedExp+" vs "+expectedOrig+")");
+
+     dz.ExpandFollowsCapsule=true;
+     var followExp=CapsuleWindow.ComputeExpandedBounds(dScr,dz,cPx,1f);
+     check(followExp!=fixedExp&&followExp.Size==expectedOrig.Size,"ExpandFollowsCapsule=true follows moved capsule while keeping exact partition frame size ("+followExp+")");
+
+     // Spatial grid slots preserve skipped empty cells, fill gaps cleanly, and fit 7 columns at 115px in 805px width
+     var origArea=new Rectangle(100,100,500,400);
+     var spAnchors=new[]{new Point(118,142),new Point(318,142),new Point(118,242),Point.Empty};
+     var spHasA=new[]{true,true,true,false};
+     var slots=CapsuleWindow.ComputeSpatialCells(spAnchors,spHasA,origArea,38,4,100,100);
+     check(slots.Length==4&&slots[0]==new Point(0,0)&&slots[1]==new Point(2,0)&&slots[2]==new Point(0,1)&&slots[3]==new Point(1,0),
+      "ComputeSpatialCells preserves skipped gaps and backfills new items into free slots");
+
+     var commBody=new Rectangle(115,160,805,342);
+     var commAnchors=new Point[14];
+     var commHas=new bool[14];
+     for(int i=0;i<14;i++){
+      commAnchors[i]=new Point(132+(i%7)*115,165+(i/7)*163);
+      commHas[i]=true;
+     }
+     var commSlots=CapsuleWindow.ComputeSpatialCells(commAnchors,commHas,commBody,0,7,115,163);
+     check(commSlots[6]==new Point(6,0)&&commSlots[13]==new Point(6,1),"7x2 desktop coordinates map cleanly without 3rd-row wrap");
+
+     var hiFolder=new ShellItemInfo{DisplayName="WinDir",FilePath=Environment.GetFolderPath(Environment.SpecialFolder.Windows),IsDirectory=true};
+     using(var hiBmp=DesktopShellCatalog.ExtractIconBitmap(hiFolder,true,72)){
+      check(hiBmp!=null&&hiBmp.Width==72&&hiBmp.Height==72&&hiBmp.PixelFormat==PixelFormat.Format32bppPArgb,
+       "ExtractIconBitmap returns smooth 72px straight-alpha->PARGB supersampled bitmap");
+     }
+
+     // Capsule shape, length, snap, lock & pin/unpin watcher restoration
+     var shapeLay=new Layout();
+     shapeLay.Zones.Clear();
+     var sz=new Zone{
+      Name="长度测试胶囊标题",ZoneMode=ZoneModes.Portal,FolderPath=capDir,Collapsed=true,
+      CapsuleStyle=CapsuleStyles.Pill,CapsuleCorner=CapsuleCorners.Square,CapsuleLength=CapsuleLengths.Short,
+      CapsuleSnap=true,CapsuleLocked=true,AutoCollapse=true
+     };
+     shapeLay.Zones.Add(sz);
+     var shJson=Store.Serialize(shapeLay);
+     var shBack=Store.Deserialize(shJson);
+     var bz=shBack.Zones[0];
+     check(bz.CapsuleCorner==CapsuleCorners.Square&&bz.CapsuleLength==CapsuleLengths.Short&&bz.CapsuleSnap&&bz.CapsuleLocked,
+      "CapsuleCorner, CapsuleLength, CapsuleSnap, and CapsuleLocked persist accurately");
+
+     using(var shCtrl=new Controller(shapeLay))
+     using(var swShort=new CapsuleWindow(shCtrl,sz,dScr)){
+      int wShort=swShort.CollapsedLogicalSize().Width;
+      sz.CapsuleLength=CapsuleLengths.Medium;
+      int wMed=swShort.CollapsedLogicalSize().Width;
+      sz.CapsuleLength=CapsuleLengths.Long;
+      int wLong=swShort.CollapsedLogicalSize().Width;
+      sz.CapsuleLength=CapsuleLengths.Medium;
+      int wNoIcon=swShort.CollapsedLogicalSize().Width;
+      sz.ShowCapsuleIcon=true;
+      int wWithIcon=swShort.CollapsedLogicalSize().Width;
+      sz.ShowCapsuleIcon=false;
+      sz.CapsuleStyle=CapsuleStyles.Icon;
+      sz.CapsuleLength=CapsuleLengths.Short;
+      var sqSize=swShort.CollapsedLogicalSize();
+      check(wShort<wMed&&wMed<wLong&&wWithIcon>wNoIcon&&sqSize.Width==sqSize.Height,"CapsuleLength scales Short<Med<Long, ShowCapsuleIcon widens pill, and Icon mode stays square");
+     }
+
+     using(var icBmp=new Bitmap(48,48))
+     using(var icG=Graphics.FromImage(icBmp)){
+      foreach(var def in CapsuleIcons.All)CapsuleIcons.Draw(icG,def.Key,new RectangleF(4,4,40,40),Color.White,1f);
+      check(CapsuleIcons.All.Length==10&&CapsuleIcons.Normalize("SPARKLES")=="sparkles","CapsuleIcons renders all 10 unified Lucide-style icons cleanly");
+     }
+
+     var snapPt=CapsuleWindow.SnapCapsuleOrigin(new Point(dScr.WorkingArea.Left+16,dScr.WorkingArea.Top+14),new Size(150,38),dScr,sz,shapeLay.Zones,null,115,163,1f);
+     check(snapPt.X==dScr.WorkingArea.Left+12&&snapPt.Y==dScr.WorkingArea.Top+12,"SnapCapsuleOrigin snaps within threshold cleanly to work area margin ("+snapPt+")");
+
+     // Pin -> RenderAll (previously stopped outsideClickTimer) -> Unpin restores outsideClickWatcher & Collapse
+     var pinLay=new Layout();
+     pinLay.Zones.Clear();
+     var pz2=new Zone{Name="PinCheck",ZoneMode=ZoneModes.Portal,FolderPath=capDir,Collapsed=true,AutoCollapse=true};
+     pinLay.Zones.Add(pz2);
+     using(var pCtrl=new Controller(pinLay))
+     using(var mgr=new CapsuleManager(pCtrl)){
+      pCtrl.Capsules=mgr;
+      mgr.Rebuild(true);
+      mgr.ToggleZoneCollapse(pz2);
+      var swP=new System.Diagnostics.Stopwatch();swP.Start();
+      while(swP.ElapsedMilliseconds<600){Application.DoEvents();System.Threading.Thread.Sleep(10);}
+      check(!pz2.Collapsed&&mgr.IsOutsideClickWatcherRunning,"Expanded capsule activates outsideClickWatcher");
+      // Simulate pinning & external RenderAll refresh stopping watcher
+      mgr.NotifyStateChanged(pz2);
+      foreach(var zc in pinLay.Zones){
+       var hitWin=typeof(CapsuleManager).GetField("windows",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance);
+       var dict=hitWin.GetValue(mgr) as System.Collections.Generic.Dictionary<string,CapsuleWindow>;
+       var cwPin=dict[zc.Id];
+       cwPin.SetPinnedOpen(true);
+       mgr.RenderAll();
+       cwPin.SetPinnedOpen(false);
+       check(mgr.IsOutsideClickWatcherRunning,"Unpinning restarts outsideClickWatcher even after RenderAll while pinned");
+       mgr.ToggleZoneCollapse(zc);
+       swP.Restart();
+       while(cwPin.IsAnimating&&swP.ElapsedMilliseconds<800){Application.DoEvents();System.Threading.Thread.Sleep(10);}
+       check(zc.Collapsed&&!cwPin.IsExpanded,"Capsule collapses cleanly back to pill after Pin->Unpin cycle");
+      }
+      pCtrl.Capsules=null;
+     }
+
+     // Clicking AppearanceMiniPreview & moved capsules inside PreviewCanvas selects zones cleanly
+     var miniLay=Layout.Default();
+     miniLay.Zones[0].ZoneMode=ZoneModes.Portal;
+     miniLay.Zones[0].FolderPath=capDir;
+     miniLay.Zones[0].Collapsed=true;
+     miniLay.Zones[0].CapsuleX=0.80;
+     miniLay.Zones[0].CapsuleY=0.80;
+     using(var miniCtrl=new Controller(miniLay)){
+      miniCtrl.SelectSingle(miniLay.Zones[0]);
+      int fired=0;
+      using(var mini=new AppearanceMiniPreview(miniCtrl,delegate{fired++;})){
+       mini.Size=new Size(320,200);
+       var mc=mini.CanvasRect();
+       var z1Pt=new Point(mc.X+(int)Math.Round((miniLay.Zones[1].X+miniLay.Zones[1].W*0.5)*mc.Width),
+        mc.Y+(int)Math.Round((miniLay.Zones[1].Y+miniLay.Zones[1].H*0.5)*mc.Height));
+       check(mini.SelectAt(z1Pt,false)&&miniCtrl.Selected==miniLay.Zones[1]&&fired==1,"AppearanceMiniPreview click selects clicked zone");
+       var movedCap=PreviewCanvas.CapsuleRect(miniLay.Zones[0],mc,dScr);
+       var capPt=new Point(movedCap.X+movedCap.Width/2,movedCap.Y+movedCap.Height/2);
+       check(mini.SelectAt(capPt,true)&&miniCtrl.ActiveTargets().Count==2&&miniCtrl.IsSelected(miniLay.Zones[0])&&fired==2,"Moved collapsed capsule hit-testing supports multi-select");
+      }
+     }
+    }
+
     log.AppendLine("TOTAL "+passed+" PASS; 0 FAIL");
    }catch(Exception e){log.AppendLine(e.ToString());Environment.ExitCode=1;}
    File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"selftest-result.txt"),log.ToString(),Encoding.UTF8);
@@ -266,6 +565,10 @@ namespace DesktopZones {
     };
     ed.SelectPage(0);snap("page0-single.png");
     ed.ScrollActiveTo(380);snap("page0-single-bottom.png");
+    layout.Zones[0].ZoneMode=ZoneModes.Portal;layout.Zones[0].FolderPath="C:\\Users\\Public\\Documents\\DemoZone";layout.Zones[0].Collapsed=true;layout.Zones[0].CapsuleStyle=CapsuleStyles.Pill;layout.Zones[0].ShowCapsuleIcon=true;layout.Zones[0].CapsuleIcon="sparkles";
+    ed.RefreshAll();ed.SelectPage(0);ed.ScrollActiveTo(0);snap("page0-portal-top.png");
+    ed.ScrollActiveTo(760);snap("page0-portal-bottom.png");
+    layout.Zones[0].ZoneMode=ZoneModes.Frame;layout.Zones[0].FolderPath="";layout.Zones[0].Collapsed=false;
     ctrl.SetSelection(new[]{layout.Zones[0],layout.Zones[1],layout.Zones[2]});
     ed.RefreshAll();ed.SelectPage(0);ed.ScrollActiveTo(380);snap("page0-multi-bottom.png");
     ed.SelectPage(1);snap("page1-appearance.png");

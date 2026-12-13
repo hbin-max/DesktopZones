@@ -11,8 +11,9 @@ if (!(Test-Path -LiteralPath $compiler -PathType Leaf)) {
 
 New-Item -ItemType Directory -Path $output -Force | Out-Null
 $sourceFiles = @(
-    'Native.cs', 'Model.cs', 'Effects.cs', 'TaskbarManager.cs', 'IosControls.cs', 'Overlay.cs', 'Editor.cs',
-    'Program.cs', 'SelfTest.cs', 'DesktopMetrics.cs', 'StartupGuard.cs', 'Ui.cs'
+    'Native.cs', 'Model.cs', 'Effects.cs', 'WallpaperEngine.cs', 'CapsuleIcons.cs', 'IconLedgerStore.cs', 'DesktopShellCatalog.cs',
+    'CapsuleWindow.cs', 'CapsuleManager.cs', 'TaskbarManager.cs', 'IosControls.cs',
+    'Overlay.cs', 'Editor.cs', 'Program.cs', 'SelfTest.cs', 'DesktopMetrics.cs', 'StartupGuard.cs', 'Ui.cs'
 ) | ForEach-Object { Join-Path $source $_ }
 
 $exe = Join-Path $output 'DesktopZones.exe'
@@ -23,6 +24,7 @@ $compilerArgs = @(
     '/reference:System.Runtime.Serialization.dll', '/reference:System.Core.dll',
     '/reference:System.IO.Compression.dll', '/reference:System.IO.Compression.FileSystem.dll',
     '/reference:Microsoft.CSharp.dll',
+    '/reference:System.Web.Extensions.dll',
     ('/win32manifest:' + (Join-Path $source 'app.manifest')),
     ('/out:' + $exe)
 )

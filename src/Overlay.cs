@@ -1,4 +1,4 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Drawing;
 using System.Drawing.Drawing2D;
@@ -20,6 +20,7 @@ namespace DesktopZones {
   Rectangle done,add,settings;
   int? guideX, guideY;
   readonly Dictionary<string,Rectangle> hitRects=new Dictionary<string,Rectangle>();
+  readonly CapsuleWindow.LayeredDibSurface surface=new CapsuleWindow.LayeredDibSurface();
 
   internal Overlay(Controller controller,Screen display){
    app=controller;Display=display;FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;Bounds=display.Bounds;Text=Ui.Text("桌面分区背景 · ","DesktopZones background · ")+display.DeviceName;AutoScaleMode=AutoScaleMode.None;
@@ -33,38 +34,69 @@ namespace DesktopZones {
    int style=Native.GetWindowLong(Handle,-16);Native.SetWindowLong(Handle,-16,(style & unchecked((int)~0x80000000))|0x40000000);
    Native.SetWindowLong(Handle,-20,Native.GetWindowLong(Handle,-20)|0x20|0x08000000|0x80000);
    Native.SetParent(Handle,host);if(Native.GetParent(Handle)!=host)throw new InvalidOperationException(Ui.Text("无法挂载分区到桌面背景层。","Could not attach zones to the desktop background."));
-   Show();Render();
+   Render();Show();
   }
 
   internal void BeginEdit(){
    Hide();Native.SetParent(Handle,IntPtr.Zero);int style=Native.GetWindowLong(Handle,-16);Native.SetWindowLong(Handle,-16,(style & ~0x40000000)|unchecked((int)0x80000000));
    Native.SetWindowLong(Handle,-20,(Native.GetWindowLong(Handle,-20)&~0x20)&~0x08000000);Editing=true;
-   Native.SetWindowPos(Handle,IntPtr.Zero,Display.Bounds.X,Display.Bounds.Y,Display.Bounds.Width,Display.Bounds.Height,0x0040|0x0020);Show();Render();
+   Native.SetWindowPos(Handle,IntPtr.Zero,Display.Bounds.X,Display.Bounds.Y,Display.Bounds.Width,Display.Bounds.Height,0x0010|0x0020);
+   Render();Show();
   }
 
   internal void Render(){
    if(IsDisposed||!IsHandleCreated)return;
    int width=Display.Bounds.Width,height=Display.Bounds.Height;
-   using(var b=new Bitmap(width,height,PixelFormat.Format32bppArgb)){
-    using(var g=Graphics.FromImage(b)){
+   var logicalBounds=new Rectangle(0,0,width,height);
+   var viewport=Editing?logicalBounds:MeasureViewport(logicalBounds);
+   if(TryRender(viewport,true))return;
+   surface.Dispose();
+   Effects.ClearWallpaperCache();
+   if(!TryRender(viewport,false))app.SetStatus(Ui.Text("显示资源不足，暂时保留上一次分区画面。","Display resources are low. The previous zone frame was retained."));
+  }
+
+  Rectangle MeasureViewport(Rectangle displayBounds){
+   Rectangle bounds=Rectangle.Empty;
+   using(var g=CreateGraphics()){
+    foreach(var zone in app.Layout.Zones){
+     if(zone.ScreenName!=Display.DeviceName||zone.Hidden||zone.UsesCapsuleWindow(app.Layout.HostedDesktopMode))continue;
+     Rectangle caption;
+     var frame=ComputeZoneFrame(g,zone,zone.Pixels(Display),scale,zone.TitleSize,out caption);
+     frame.Inflate((int)Math.Ceiling(18*scale),(int)Math.Ceiling(24*scale));
+     bounds=bounds.IsEmpty?frame:Rectangle.Union(bounds,frame);
+    }
+   }
+   var visible=Rectangle.Intersect(displayBounds,bounds);
+   return visible.Width>0&&visible.Height>0?visible:new Rectangle(0,0,1,1);
+  }
+
+  bool TryRender(Rectangle viewport,bool useWallpaper){
+   int width=Display.Bounds.Width,height=Display.Bounds.Height;
+   var origin=new Native.POINT(Display.Bounds.X+viewport.X,Display.Bounds.Y+viewport.Y);
+   if(!Editing&&Host!=IntPtr.Zero)Native.ScreenToClient(Host,ref origin);
+   var output=new Rectangle(origin.X,origin.Y,viewport.Width,viewport.Height);
+   surface.TrimTo(viewport.Width,viewport.Height);
+   try{return surface.RenderAndPush(Handle,output,delegate(Graphics g,Rectangle rect){
+     g.TranslateTransform(-viewport.X,-viewport.Y);
      g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
      bool anyWallpaperFx=false;
      foreach(var z in app.Layout.Zones){
       var st=ZoneStyles.Normalize(z.Style);
-      if(!z.Hidden&&(z.BlurStrength>0||st==ZoneStyles.Liquid)){anyWallpaperFx=true;break;}
+      if(!z.Hidden&&(!z.UsesCapsuleWindow(app.Layout.HostedDesktopMode)||Editing)&&(z.BlurStrength>0||st==ZoneStyles.Liquid)){anyWallpaperFx=true;break;}
      }
      if(!anyWallpaperFx&&!app.Layout.Zones.Exists(z=>!string.IsNullOrWhiteSpace(z.CustomImage)))Effects.ClearWallpaperCache();
      hitRects.Clear();
      foreach(var z in app.Layout.Zones){
       if(z.ScreenName!=Display.DeviceName)continue;
       if(z.Hidden)continue;
+      if(!Editing&&z.UsesCapsuleWindow(app.Layout.HostedDesktopMode))continue;
       var st=ZoneStyles.Normalize(z.Style);
       Bitmap blurred=null, sharp=null;
-      if(z.BlurStrength>0&&string.IsNullOrWhiteSpace(z.CustomImage)){
+      if(useWallpaper&&z.BlurStrength>0&&string.IsNullOrWhiteSpace(z.CustomImage)){
        int blurR=st==ZoneStyles.Frosted?Math.Min(16,z.BlurStrength+3):z.BlurStrength;
        blurred=Effects.GetBlurredWallpaper(Display,Host,blurR);
       }
-      if(st==ZoneStyles.Liquid){
+      if(useWallpaper&&st==ZoneStyles.Liquid){
        sharp=Effects.GetSharpWallpaper(Display,Host);
       }
       var drawnFrame=DrawZone(g,z,z.Pixels(Display),scale,Editing,app.IsSelected(z),z.TitleSize,z.TitleFont,blurred,Display.Bounds.Size,sharp,false);
@@ -91,16 +123,12 @@ namespace DesktopZones {
       DrawButton(g,add,Ui.Text("＋ 新增分区","+ Add zone"),scale,false);
       DrawButton(g,settings,Ui.Text("设置","Settings"),scale,false);
      }
-    }
-    IntPtr screen=Native.GetDC(IntPtr.Zero),dc=Native.CreateCompatibleDC(screen),hb=IntPtr.Zero,old=IntPtr.Zero;
-    try{
-     hb=b.GetHbitmap(Color.FromArgb(0));old=Native.SelectObject(dc,hb);
-     var point=new Native.POINT(Display.Bounds.X,Display.Bounds.Y);
-     if(!Editing)Native.ScreenToClient(Host,ref point);
-     var size=new Native.SIZE(width,height);var origin=new Native.POINT(0,0);var blend=new Native.BLEND{Op=0,Flags=0,Alpha=255,Format=1};
-     if(!Native.UpdateLayeredWindow(Handle,screen,ref point,ref size,dc,ref origin,0,ref blend,2))throw new System.ComponentModel.Win32Exception(Marshal.GetLastWin32Error(),Ui.Text("透明分区绘制失败","Could not draw the translucent zones"));
-    }finally{if(old!=IntPtr.Zero)Native.SelectObject(dc,old);if(hb!=IntPtr.Zero)Native.DeleteObject(hb);Native.DeleteDC(dc);Native.ReleaseDC(IntPtr.Zero,screen);}
-   }
+   });}catch(OutOfMemoryException){return false;}
+  }
+
+  protected override void Dispose(bool disposing){
+   if(disposing)surface.Dispose();
+   base.Dispose(disposing);
   }
 
   internal static GraphicsPath Rounded(Rectangle r,float radius){
@@ -109,8 +137,8 @@ namespace DesktopZones {
   }
 
   internal static Rectangle HeaderFrame(Graphics g,string text,Rectangle body,float scale,float titlePixels,string fontName,out Rectangle caption,bool bold=true,int headerExtra=0){
-   int padding=Math.Max(3,(int)Math.Ceiling(5*scale));int innerWidth=Math.Max(1,body.Width-2*padding);
-   using(var font=new Font(fontName,titlePixels,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))using(var format=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,Trimming=StringTrimming.None}){
+   int padding=Math.Max(1,(int)Math.Ceiling(5*scale));int innerWidth=Math.Max(1,body.Width-2*padding);
+   using(var font=Ui.CreateFont(fontName,titlePixels,bold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))using(var format=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center,Trimming=StringTrimming.None}){
     var measured=g.MeasureString(text,font,innerWidth,format);int header=(int)Math.Ceiling(measured.Height)+2*padding;
     header=Math.Max(header,(int)Math.Ceiling(26*scale));
     if(headerExtra!=0)header=Math.Max((int)Math.Ceiling(16*scale),header+(int)Math.Round(headerExtra*scale));
@@ -120,35 +148,45 @@ namespace DesktopZones {
    }
   }
 
-  static StringAlignment ToStringAlignment(string align){
+  internal static StringAlignment ToStringAlignment(string align){
    string a=ZoneTitleAligns.Normalize(align);
    if(a==ZoneTitleAligns.Left)return StringAlignment.Near;
    if(a==ZoneTitleAligns.Right)return StringAlignment.Far;
    return StringAlignment.Center;
   }
 
-  internal static Rectangle DrawZone(Graphics g,Zone z,Rectangle r,float scale,bool edit,bool selected,float titlePixels=20,string fontName="SimHei",Bitmap blurredWallpaper=null,Size displaySize=default(Size),Bitmap sharpWallpaper=null,bool nativeBackdrop=false){
-   fontName=z.TitleFont;
-   Rectangle label=Rectangle.Empty;
-   Rectangle frame;
+  internal static Rectangle ComputeZoneFrame(Graphics g,Zone z,Rectangle bodyRect,float scale,float titlePixels,out Rectangle labelRect){
+   labelRect=Rectangle.Empty;
+   if(z==null)return bodyRect;
+   string fontName=string.IsNullOrWhiteSpace(z.TitleFont)?"黑体":z.TitleFont;
    if(z.ShowTitle){
-    frame=HeaderFrame(g,z.Name,r,scale,titlePixels,fontName,out label,z.TitleBold,z.HeaderExtra);
-   }else{
-    frame=r;
-    if(z.HeaderExtra>0){
-     int top=Math.Max(0,r.Top-(int)Math.Round(z.HeaderExtra*scale));
-     frame=Rectangle.FromLTRB(r.Left,top,r.Right,r.Bottom);
-    }
+    return HeaderFrame(g,z.Name,bodyRect,scale,titlePixels,fontName,out labelRect,z.TitleBold,z.HeaderExtra);
    }
+   Rectangle frame=bodyRect;
+   if(z.HeaderExtra>0){
+    int top=Math.Max(0,bodyRect.Top-(int)Math.Round(z.HeaderExtra*scale));
+    frame=Rectangle.FromLTRB(bodyRect.Left,top,bodyRect.Right,bodyRect.Bottom);
+   }
+   return frame;
+  }
+
+  internal static Rectangle DrawZone(Graphics g,Zone z,Rectangle r,float scale,bool edit,bool selected,float titlePixels=20,string fontName="SimHei",Bitmap blurredWallpaper=null,Size displaySize=default(Size),Bitmap sharpWallpaper=null,bool nativeBackdrop=false,bool omitTitleText=false){
+   Rectangle label;
+   Rectangle frame=ComputeZoneFrame(g,z,r,scale,titlePixels,out label);
    float rad=z.Radius*scale;
    Effects.DrawZoneSurface(g,z,frame,rad,scale,edit,selected,blurredWallpaper,displaySize,sharpWallpaper,nativeBackdrop);
+   DrawZoneForeground(g,z,r,frame,label,rad,scale,edit,titlePixels,omitTitleText);
+   return frame;
+  }
 
+  internal static void DrawZoneForeground(Graphics g,Zone z,Rectangle bodyRect,Rectangle frame,Rectangle label,float rad,float scale,bool edit,float titlePixels,bool omitTitleText=false){
+   string fontName=string.IsNullOrWhiteSpace(z.TitleFont)?"黑体":z.TitleFont;
    if(z.ShowTitle && z.TitleAlpha>0){
     string tStyle=ZoneTitleStyles.Normalize(z.TitleStyle);
     var align=ToStringAlignment(z.TitleAlign);
     int padX=Math.Max(6,(int)Math.Ceiling(10*scale));
     var textBox=new Rectangle(label.X+padX/2,label.Y,Math.Max(1,label.Width-padX),label.Height);
-    using(var font=new Font(fontName,titlePixels,z.TitleBold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))
+    using(var font=Ui.CreateFont(fontName,titlePixels,z.TitleBold?FontStyle.Bold:FontStyle.Regular,GraphicsUnit.Pixel))
     using(var format=new StringFormat{Alignment=align,LineAlignment=StringAlignment.Center,Trimming=StringTrimming.None}){
      if(tStyle==ZoneTitleStyles.Bar){
       int bandH=Math.Max(22,label.Bottom-frame.Top+Math.Max(3,(int)(4*scale)));
@@ -172,14 +210,16 @@ namespace DesktopZones {
        using(var ppn=new Pen(Color.FromArgb(Math.Min(120,z.TitleAlpha/2),255,255,255),Math.Max(1f,scale)))g.DrawPath(ppn,pp);
       }
      }
-     using(var brush=new SolidBrush(Color.FromArgb(z.TitleAlpha,z.TextR,z.TextG,z.TextB))){
-      if(z.TitleShadow){
-       using(var shadow=new SolidBrush(Color.FromArgb(150*z.TitleAlpha/255,20,28,40))){
-        var shade=textBox;shade.Offset(0,1);
-        g.DrawString(z.Name,font,shadow,shade,format);
+     if(!omitTitleText){
+      using(var brush=new SolidBrush(Color.FromArgb(z.TitleAlpha,z.TextR,z.TextG,z.TextB))){
+       if(z.TitleShadow){
+        using(var shadow=new SolidBrush(Color.FromArgb(150*z.TitleAlpha/255,20,28,40))){
+         var shade=textBox;shade.Offset(0,1);
+         g.DrawString(z.Name,font,shadow,shade,format);
+        }
        }
+       g.DrawString(z.Name,font,brush,textBox,format);
       }
-      g.DrawString(z.Name,font,brush,textBox,format);
      }
     }
    }
@@ -191,7 +231,7 @@ namespace DesktopZones {
     int pad=(int)Math.Ceiling(8*scale);
     int subH=(int)Math.Ceiling(subPx*1.45f);
     var subRect=new Rectangle(frame.X+pad,frame.Bottom-subH-pad/2,Math.Max(10,frame.Width-2*pad),subH);
-    using(var sf=new Font("Microsoft YaHei UI",subPx,FontStyle.Regular,GraphicsUnit.Pixel))
+    using(var sf=Ui.CreateFont("Microsoft YaHei UI",subPx,FontStyle.Regular,GraphicsUnit.Pixel))
     using(var sb=new SolidBrush(Color.FromArgb(subA,z.TextR,z.TextG,z.TextB)))
     using(var fmt=new StringFormat{Alignment=StringAlignment.Near,LineAlignment=StringAlignment.Center,Trimming=StringTrimming.EllipsisCharacter,FormatFlags=StringFormatFlags.NoWrap}){
      g.DrawString(z.Subtitle,sf,sb,subRect,fmt);
@@ -202,25 +242,24 @@ namespace DesktopZones {
     if(z.Locked){
      int bx=frame.Right-(int)(24*scale), by=frame.Top+(int)(8*scale), bs=(int)(16*scale);
      using(var bg=new SolidBrush(Color.FromArgb(180,28,28,34)))g.FillEllipse(bg,bx,by,bs,bs);
-     using(var pf=new Font("Segoe UI Symbol",Math.Max(8f,9f*scale),FontStyle.Regular,GraphicsUnit.Pixel))
+     using(var pf=Ui.CreateFont("Segoe UI Symbol",Math.Max(8f,9f*scale),FontStyle.Regular,GraphicsUnit.Pixel))
      using(var pb=new SolidBrush(Color.White))
      using(var sf=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center})
       g.DrawString("🔒",pf,pb,new Rectangle(bx,by,bs,bs),sf);
     }else{
      int sz=(int)(13*scale);
      using(var pen=new Pen(Color.FromArgb(230,245,251,255),2)){
-      g.DrawLine(pen,r.Right-sz,r.Bottom-4,r.Right-4,r.Bottom-sz);
-      g.DrawLine(pen,r.Right-sz/2,r.Bottom-4,r.Right-4,r.Bottom-sz/2);
+      g.DrawLine(pen,bodyRect.Right-sz,bodyRect.Bottom-4,bodyRect.Right-4,bodyRect.Bottom-sz);
+      g.DrawLine(pen,bodyRect.Right-sz/2,bodyRect.Bottom-4,bodyRect.Right-4,bodyRect.Bottom-sz/2);
      }
     }
    }
-   return frame;
   }
 
   static void DrawButton(Graphics g,Rectangle r,string text,float scale,bool primary){
    using(var path=Rounded(r,10*scale))
    using(var brush=new SolidBrush(primary?Color.FromArgb(245,0,122,255):Color.FromArgb(242,32,36,46)))g.FillPath(brush,path);
-   using(var font=new Font("Microsoft YaHei UI",12*scale,FontStyle.Regular,GraphicsUnit.Pixel))
+   using(var font=Ui.CreateFont("Microsoft YaHei UI",12*scale,FontStyle.Regular,GraphicsUnit.Pixel))
    using(var brush=new SolidBrush(Color.White))
    using(var sf=new StringFormat{Alignment=StringAlignment.Center,LineAlignment=StringAlignment.Center})
     g.DrawString(text,font,brush,r,sf);
@@ -333,6 +372,18 @@ namespace DesktopZones {
    menu.Items.Add(lockItem);
 
    menu.Items.Add(new ToolStripSeparator());
+   if(z.ZoneMode==ZoneModes.Portal){
+    menu.Items.Add(z.Collapsed?Ui.Text("展开文件夹胶囊","Expand Folder Capsule"):Ui.Text("收起为标题胶囊","Collapse to Capsule"),null,delegate{
+     app.PushUndo();z.Collapsed=!z.Collapsed;app.Save();Render();
+    });
+    menu.Items.Add(Ui.Text("还原为常规桌面框…","Restore to Background Frame…"),null,delegate{
+     app.RestorePortalToFrameInteractive(z);
+    });
+   }else{
+    menu.Items.Add(Ui.Text("收编框内图标并转为文件夹胶囊…","Archive Icons & Convert to Capsule…"),null,delegate{
+     app.ConvertZoneToPortalInteractive(z);
+    });
+   }
    menu.Items.Add(Ui.Text("复制此分区","Duplicate Zone"),null,delegate{
     app.PushUndo();
     var copy=z.Clone(false);

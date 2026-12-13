@@ -40,8 +40,9 @@ namespace DesktopZones {
   internal DesktopMetrics Metrics;
   internal Editor Editor;
   internal bool Hidden {get{return hidden;}}
+  internal bool PureWallpaperActive {get{return pureWallpaperActive;}}
   internal readonly Dictionary<int,bool> HotkeyConflicts=new Dictionary<int,bool>();
-  bool pureWallpaperActive, iconsHiddenByApp, taskbarHiddenByApp;
+  bool pureWallpaperActive;
   internal string FlashZoneId;
   System.Windows.Forms.Timer flashTimer;
   int flashSteps;
@@ -104,7 +105,19 @@ namespace DesktopZones {
    try{
     var target=source[source.Count-1];
     var current=new HistoryState(Layout,target.FullConfiguration);
-    if(target.FullConfiguration)ApplyConfiguration(Store.Deserialize(target.Json));
+    var replacement=target.FullConfiguration?Store.Deserialize(target.Json):null;
+    var nextZones=replacement!=null?replacement.Zones:Layout.DeserializeZones(target.Json);
+    var nextPortals=new HashSet<string>(nextZones.Where(z=>z.ZoneMode==ZoneModes.Portal).Select(z=>z.Id));
+    var currentPortals=new HashSet<string>(Layout.Zones.Where(z=>z.ZoneMode==ZoneModes.Portal).Select(z=>z.Id));
+    currentPortals.ExceptWith(nextPortals);
+    if(currentPortals.Count>0&&Ledger.Read().Entries.Any(e=>e!=null&&e.WasMoved&&currentPortals.Contains(e.ZoneId))){
+     var message=Ui.Text("该胶囊仍有归档文件。请使用「还原为常规桌面框」放回文件。撤销与重做只处理布局。",
+      "This capsule still contains archived files. Use Restore to Background Frame to return the files. Undo and redo apply to the layout only.");
+     SetStatus(message);
+     if(Editor!=null&&!Editor.IsDisposed)MessageBox.Show(Editor,message,Ui.Text("文件还原","Restore Files"));
+     return false;
+    }
+    if(target.FullConfiguration)ApplyConfiguration(replacement);
     else RestoreZoneSnapshot(target.Json);
     source.RemoveAt(source.Count-1);
     AppendHistory(destination,current);
@@ -182,8 +195,9 @@ namespace DesktopZones {
    Selected=SelectedZones.FirstOrDefault();
   }
 
-  internal readonly string Root=AppDomain.CurrentDomain.BaseDirectory;
   internal readonly List<Overlay> Overlays=new List<Overlay>();
+  internal CapsuleManager Capsules;
+  internal IconLedgerStore Ledger;
   readonly Store store;
   readonly NotifyIcon tray;
   readonly Receiver receiver=new Receiver();
@@ -192,6 +206,9 @@ namespace DesktopZones {
   readonly System.Windows.Forms.Timer renderTimer=new System.Windows.Forms.Timer{Interval=120};
   readonly System.Windows.Forms.Timer dpiTimer=new System.Windows.Forms.Timer{Interval=1200};
   readonly System.Windows.Forms.Timer trimTimer=new System.Windows.Forms.Timer{Interval=2200};
+  readonly System.Windows.Forms.Timer iconRestoreTimer=new System.Windows.Forms.Timer{Interval=140};
+  readonly List<IconRestoreTarget> pendingIconRestores=new List<IconRestoreTarget>();
+  int iconRestoreAttempts;
   bool editing,exiting,hostMissing,hidden;
   string screens;
   string lastStatus="";
@@ -200,14 +217,22 @@ namespace DesktopZones {
    Layout=previewLayout??Layout.Default();
    Layout.Normalize();
    Metrics=new DesktopMetrics();
+   Ledger=new IconLedgerStore(Path.Combine(Path.GetTempPath(),"dz-ledger-"+Guid.NewGuid().ToString("N")+".json"));
    SelectSingle(Layout.Zones.FirstOrDefault());
    store=previewStore??new Store(Path.Combine(Path.GetTempPath(),"dz-preview-"+Guid.NewGuid().ToString("N")+".json"));
   }
 
   internal Controller(bool background){
-   Directory.CreateDirectory(Path.Combine(Root,"data"));
+   Directory.CreateDirectory(StartupGuard.Data("."));
+   StartupGuard.RestorePureWallpaper();
    if(File.Exists(StartupGuard.ExitMarker))File.Delete(StartupGuard.ExitMarker);
-   store=new Store(Path.Combine(Root,"data","layout.json"));
+   Ledger=new IconLedgerStore(StartupGuard.Data("icon-ledger.json"));
+   if(File.Exists(StartupGuard.Data("hosted-active.flag"))){
+    try{Native.SetDesktopIconsVisible(true);File.Delete(StartupGuard.Data("hosted-active.flag"));}catch{}
+   }
+   Capsules=new CapsuleManager(this);
+   store=new Store(StartupGuard.Data("layout.json"));
+   bool existingLayout=File.Exists(store.FileName);
    Layout=store.Read();
    SelectSingle(Layout.Zones.FirstOrDefault());
    StartupGuard.Trace("controller initializing");
@@ -228,7 +253,7 @@ namespace DesktopZones {
    tray.DoubleClick+=delegate{OpenEditor();};
    tray.Visible=true;
 
-    Rebuild(true);
+    Rebuild(!existingLayout);
    Save();
     SyncTaskbar();
 
@@ -250,6 +275,7 @@ namespace DesktopZones {
     dpiTimer.Stop();
      if(exiting||editing)return;
     try{
+     WallpaperEngine.InvalidateTopology();
      Effects.ClearWallpaperCache();
      Metrics=DesktopMetrics.Read();
       Rebuild(true);
@@ -257,6 +283,7 @@ namespace DesktopZones {
     }catch(Exception e){Log(e.ToString());}
    };
    trimTimer.Tick+=delegate{trimTimer.Stop();if(!exiting&&(Editor==null||Editor.IsDisposed||!Editor.Visible))Native.TrimMemory();};
+   iconRestoreTimer.Tick+=OnIconRestoreTick;
 
    if(!background){
     var ed=EnsureEditor();
@@ -401,6 +428,7 @@ namespace DesktopZones {
    hidden=!hidden;
    if(hidden){
     foreach(var overlay in Overlays)overlay.Hide();
+    if(Capsules!=null)Capsules.SetVisible(false);
    }else{
     pureWallpaperActive=false;
     RestoreDesktopIconsIfNeeded();
@@ -411,30 +439,27 @@ namespace DesktopZones {
   }
 
   internal void RestoreDesktopIconsIfNeeded(){
-   if(iconsHiddenByApp){
-    Native.SetDesktopIconsVisible(true);
-    iconsHiddenByApp=false;
-   }
-   if(taskbarHiddenByApp){
-    Native.SetTaskbarsVisible(true);
-    taskbarHiddenByApp=false;
-   }
+   StartupGuard.RestorePureWallpaper();
+   try{
+    string flag=StartupGuard.Data("hosted-active.flag");
+    if(File.Exists(flag))File.Delete(flag);
+   }catch{}
   }
 
   internal void TogglePureWallpaper(){
    if(editing)FinishEdit();
    pureWallpaperActive=!pureWallpaperActive;
    if(pureWallpaperActive){
+    try{StartupGuard.HideShellForPureWallpaper();}
+    catch(Exception error){
+     pureWallpaperActive=false;
+     Log(error.ToString());
+     SetStatus(Ui.Text("无法记录桌面状态，纯净壁纸未开启。","Pure wallpaper could not start because desktop visibility could not be saved."));
+     return;
+    }
     hidden=true;
     foreach(var overlay in Overlays)overlay.Hide();
-    if(Native.AreDesktopIconsVisible()){
-     Native.SetDesktopIconsVisible(false);
-     iconsHiddenByApp=true;
-    }
-    if(Native.AreTaskbarsVisible()){
-     Native.SetTaskbarsVisible(false);
-     taskbarHiddenByApp=true;
-    }
+    if(Capsules!=null)Capsules.SetVisible(false);
     SetStatus(Ui.Text("已开启纯净壁纸模式（分区、图标与任务栏已隐藏）","Pure wallpaper mode enabled (zones, icons & taskbar hidden)"));
    }else{
     hidden=false;
@@ -460,6 +485,7 @@ namespace DesktopZones {
   }
 
   internal void RefreshTray(){
+   if(tray==null)return;
    var previous=tray.ContextMenuStrip;
    var menu=new ContextMenuStrip();
    menu.Items.Add(Ui.Text("打开设置","Open settings"),null,delegate{OpenEditor();});
@@ -522,11 +548,12 @@ namespace DesktopZones {
    float dpi=Native.WindowDpiScale(receiver.Handle);
    return string.Join(";",Screen.AllScreens.Select(s=>s.DeviceName+s.Bounds+s.WorkingArea))+"|dpi="+dpi.ToString("0.00");
   }
-  void SessionEnding(object sender,Microsoft.Win32.SessionEndingEventArgs e){Save();}
+  void SessionEnding(object sender,Microsoft.Win32.SessionEndingEventArgs e){RestoreDesktopIconsIfNeeded();Save();}
 
   internal void Rebuild(bool snap=false){
-   foreach(var o in Overlays.ToArray()){o.Dispose();}
+   var previous=Overlays.ToArray();
    Overlays.Clear();
+   try{
    var signature=ScreenSignature();
    bool changed=screens!=null&&screens!=signature;
    bool restored=Layout.SwitchMonitorLayout(screens,signature);
@@ -549,15 +576,18 @@ namespace DesktopZones {
    }
    try{
     foreach(var s in Screen.AllScreens){var o=new Overlay(this,s);Overlays.Add(o);o.Attach(host);}
+    if(Capsules!=null)Capsules.Rebuild(!hidden&&!pureWallpaperActive);
     hostMissing=false;
     SetStatus(Ui.Text("就绪","Ready"));
     WriteDiagnostics();
    }catch(Exception e){
     hostMissing=true;
     foreach(var o in Overlays)o.Hide();
+    if(Capsules!=null)Capsules.SetVisible(false);
     Log(e.ToString());
     SetStatus(Ui.Text("桌面层挂载失败：","Could not attach: ")+e.Message);
    }
+   }finally{foreach(var o in previous)o.Dispose();}
   }
 
   internal void Render(){
@@ -565,6 +595,7 @@ namespace DesktopZones {
     try{o.Render();}
     catch(Exception e){hostMissing=true;Log(e.ToString());o.Hide();SetStatus(Ui.Text("绘制失败：","Render failed: ")+e.Message);}
    }
+   if(Capsules!=null)Capsules.RenderAll();
   }
 
   internal void Save(){
@@ -597,11 +628,11 @@ namespace DesktopZones {
    if(editing)FinishEdit();
    var ed=EnsureEditor();
    ed.RefreshAll();
-   if(!ed.Visible)ed.Show();
+   bool wasVisible=ed.Visible;
+   if(!wasVisible)ed.Show();
    if(ed.WindowState==FormWindowState.Minimized)ed.WindowState=FormWindowState.Normal;
    ed.Activate();
-   ed.Invalidate(true);
-   ed.Update();
+   if(wasVisible)ed.Invalidate(true);
   }
 
   internal void StartEdit(){
@@ -611,18 +642,162 @@ namespace DesktopZones {
    if(hidden){hidden=false;pureWallpaperActive=false;RestoreDesktopIconsIfNeeded();Rebuild();RefreshTray();}
    if(Editor!=null&&!Editor.IsDisposed)Editor.Hide();
    Native.ShowDesktop();
-   var delay=new System.Windows.Forms.Timer{Interval=350};
-   delay.Tick+=delegate{delay.Stop();delay.Dispose();editing=true;foreach(var o in Overlays)o.BeginEdit();};
-   delay.Start();
+   var editOverlays=new List<Overlay>();
+   try{
+    foreach(var live in Overlays){
+     var overlay=new Overlay(this,live.Display);
+     editOverlays.Add(overlay);
+     overlay.BeginEdit();
+    }
+   }catch(Exception error){
+    foreach(var overlay in editOverlays)overlay.Dispose();
+    Log(error.ToString());
+    SetStatus(Ui.Text("无法进入桌面编辑模式。","Could not enter desktop edit mode."));
+    return;
+   }
+   foreach(var overlay in Overlays)overlay.Dispose();
+   Overlays.Clear();
+   Overlays.AddRange(editOverlays);
+   editing=true;
+   if(Capsules!=null)Capsules.SetVisible(false);
   }
 
   internal void FinishEdit(){editing=false;Rebuild();Save();ScheduleTrim();}
+
+  internal void NotifyCapsuleStateChanged(Zone z){
+   if(Capsules!=null)Capsules.NotifyStateChanged(z);
+   ScheduleSave();
+  }
+
+  internal bool ConvertZoneToPortalInteractive(Zone z,IWin32Window owner=null){
+   if(z==null)return false;
+   if(editing)FinishEdit();
+   var scr=Screen.AllScreens.FirstOrDefault(s=>s.DeviceName==z.ScreenName)??Screen.PrimaryScreen;
+   string defaultDir=string.IsNullOrWhiteSpace(z.FolderPath)
+    ?IconLedgerStore.DefaultPortalFolderForZone(z)
+    :z.FolderPath;
+   var found=DesktopShellCatalog.CaptureZoneItems(z,scr);
+   var movable=found.Where(it=>it.CanMoveToPortal).ToList();
+   var skipped=found.Where(it=>!it.CanMoveToPortal).ToList();
+   int publicCount=movable.Count(it=>it.IsPublicDesktop);
+
+   var msg=new StringBuilder();
+   msg.AppendLine(Ui.Format("将分区「{0}」转为可折叠文件夹胶囊：","Convert zone \"{0}\" into a collapsible folder capsule:",z.Name));
+   msg.AppendLine();
+   msg.AppendLine(Ui.Text("默认归档目录：","Archive folder:")+" "+defaultDir);
+   msg.AppendLine(Ui.Format("检测到框内共有 {0} 个桌面项目（其中可归档 {1} 项，含公共桌面 {2} 项）：","Detected {0} desktop items inside this zone ({1} movable, including {2} from Public Desktop):",found.Count,movable.Count,publicCount));
+   for(int i=0;i<Math.Min(6,movable.Count);i++)msg.AppendLine("  • "+movable[i].DisplayName);
+   if(movable.Count>6)msg.AppendLine(Ui.Format("  … 等共 {0} 项","  … ({0} items total)",movable.Count));
+   if(publicCount>0){
+    msg.AppendLine();
+    msg.AppendLine(Ui.Text("提示：涉及系统「公共桌面」的项目在移动或日后还原时，如目录权限受限，Windows 可能会弹出一次管理员确认（UAC）。","Note: Public Desktop items may trigger a Windows administrator prompt (UAC) when moving or restoring."));
+   }
+   if(skipped.Count>0){
+    msg.AppendLine();
+    msg.AppendLine(Ui.Format("以下 {0} 项系统虚拟图标（如此电脑/回收站等）将原样保留在桌面（不会移动）：","The following {0} virtual system items will stay untouched on desktop:",skipped.Count));
+    for(int i=0;i<Math.Min(4,skipped.Count);i++)msg.AppendLine("  - "+skipped[i].DisplayName);
+   }
+   msg.AppendLine();
+   msg.AppendLine(Ui.Text("• 点击「是」：自动建立目录、写入坐标账本并将可归档图标收编后折叠为 38px 标题胶囊条（随时可一键放回原桌面坐标）。\n• 点击「否」：仅绑定该目录为文件夹胶囊，不移动现有桌面图标。\n• 点击「取消」：不做任何修改。",
+    "• Yes: Archive movable icons into the folder and collapse into a 38px pill.\n• No: Bind this folder as a portal capsule without moving existing desktop icons.\n• Cancel: Abort."));
+   msg.AppendLine(Ui.Text("撤销只调整布局。放回文件请使用「还原为常规桌面框」。","Undo changes the layout. To return the files, use Restore to Background Frame."));
+
+   var res=MessageBox.Show(owner,msg.ToString(),Ui.Text("收编为文件夹胶囊","Archive Zone into Folder Capsule"),MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question);
+   if(res==DialogResult.Cancel)return false;
+
+   string reason;
+   if(!DesktopShellCatalog.IsSafePortalFolder(defaultDir,out reason)){
+    MessageBox.Show(owner,reason,Ui.Text("目录安全校验","Folder Safety Check"));
+    return false;
+   }
+   PushUndo();
+   try{
+    if(!Directory.Exists(defaultDir))Directory.CreateDirectory(defaultDir);
+   }catch(Exception ex){
+    MessageBox.Show(owner,Ui.Text("无法创建归档目录：\n","Could not create folder:\n")+ex.Message,Ui.Text("桌面分区","DesktopZones"));
+    return false;
+   }
+
+   IntPtr ownerHwnd=owner!=null?owner.Handle:(Editor!=null&&!Editor.IsDisposed?Editor.Handle:IntPtr.Zero);
+   int movedCount=0, skipCount=0;
+   if(res==DialogResult.Yes&&movable.Count>0){
+    string err;
+    movedCount=Ledger.ArchiveItemsIntoFolder(z,movable,defaultDir,ownerHwnd,out skipCount,out err);
+    if(err!=null){
+     MessageBox.Show(owner,
+      Ui.Format("部分或全部文件未能收编（已成功 {0} 项）：\n{1}","Some or all items could not be archived ({0} moved):\n{1}",movedCount,err),
+      Ui.Text("桌面分区","DesktopZones"));
+    }
+   }
+
+   z.ZoneMode=ZoneModes.Portal;
+   z.FolderPath=defaultDir;
+   if(string.IsNullOrWhiteSpace(z.CapsuleStyle))z.CapsuleStyle=CapsuleStyles.Pill;
+   z.Collapsed=true;
+   z.Normalize();
+   Save();
+   Rebuild();
+   RefreshTray();
+   if(Editor!=null&&!Editor.IsDisposed)Editor.RefreshAll();
+   SetStatus(res==DialogResult.Yes
+    ?Ui.Format("已归档 {0} 项并收起为文件夹胶囊","Archived {0} item(s) into folder capsule",movedCount)
+    :Ui.Text("已转为文件夹胶囊（未移动桌面文件）","Converted to folder capsule"));
+   return true;
+  }
+
+  internal bool RestorePortalToFrameInteractive(Zone z,IWin32Window owner=null){
+   if(z==null)return false;
+   if(editing)FinishEdit();
+   var doc=Ledger.Read();
+   int archivedCount=doc.Entries.Count(e=>e!=null&&e.WasMoved&&e.ZoneId==z.Id);
+   bool restoreFiles=false;
+   if(archivedCount>0){
+    var ans=MessageBox.Show(owner,
+     Ui.Format("检测到该胶囊中记录了 {0} 个已归档项目。\n\n是否将它们放回原始目录？已记录的桌面坐标也会尝试还原。\n（选「否」会保留文件在归档目录中。）",
+      "Found {0} archived item(s) in this capsule.\n\nReturn them to their original folders and try restoring any recorded desktop positions?\n(Choose No to keep files in the archive.)",archivedCount),
+     Ui.Text("还原为常规桌面框","Restore to Background Frame"),
+     MessageBoxButtons.YesNoCancel,MessageBoxIcon.Question);
+    if(ans==DialogResult.Cancel)return false;
+    restoreFiles=(ans==DialogResult.Yes);
+   }
+
+   IntPtr ownerHwnd=owner!=null?owner.Handle:(Editor!=null&&!Editor.IsDisposed?Editor.Handle:IntPtr.Zero);
+   int restoredCount=0;
+   if(restoreFiles){
+    string err;
+    restoredCount=RestorePortalFiles(z,ownerHwnd,out err);
+    if(err!=null){
+     MessageBox.Show(owner,Ui.Text("部分文件还原失败：\n","Partial restore error:\n")+err,Ui.Text("桌面分区","DesktopZones"));
+     return false;
+    }
+   }
+   PushUndo();
+   z.ZoneMode=ZoneModes.Frame;
+   z.Collapsed=false;
+   z.Normalize();
+   Save();
+   Rebuild();
+   RefreshTray();
+   if(Editor!=null&&!Editor.IsDisposed)Editor.RefreshAll();
+   SetStatus(restoreFiles
+    ?Ui.Format("已还原为常规框并放回 {0} 个项目","Reverted the frame and returned {0} item(s)",restoredCount)
+    :Ui.Text("已还原为常规桌面框","Reverted to background frame"));
+   return true;
+  }
+
+  internal int RestorePortalFiles(Zone z,IntPtr owner,out string error,string onlyPath=null){
+   List<IconRestoreTarget> pending;
+   int restored=Ledger.RestoreArchivedItems(z.Id,owner,out pending,out error,onlyPath);
+   if(pending.Count>0)ScheduleIconRestore(pending);
+   return restored;
+  }
 
   internal void CaptureLiveWallpaper(Action onDone=null){
    if(editing)FinishEdit();
    bool editorWasVisible=(Editor!=null&&!Editor.IsDisposed&&Editor.Visible);
    if(editorWasVisible)Editor.Hide();
    foreach(var o in Overlays)o.Hide();
+   if(Capsules!=null)Capsules.SetVisible(false);
    bool hidIcons=false;
    if(Native.AreDesktopIconsVisible()){Native.SetDesktopIconsVisible(false);hidIcons=true;}
    Native.ShowDesktop();
@@ -630,7 +805,7 @@ namespace DesktopZones {
    timer.Tick+=delegate{
     timer.Stop();timer.Dispose();
     try{
-     string cacheDir=Path.Combine(Root,"data");
+     string cacheDir=StartupGuard.Data(".");
      Directory.CreateDirectory(cacheDir);
      foreach(var scr in Screen.AllScreens){
       var b=scr.Bounds;
@@ -670,7 +845,7 @@ namespace DesktopZones {
      var r=SystemInformation.VirtualScreen;
      using(var b=new Bitmap(r.Width,r.Height)){
       using(var g=Graphics.FromImage(b))g.CopyFromScreen(r.Location,Point.Empty,r.Size);
-      b.Save(Path.Combine(Root,"data","desktop-check.png"),ImageFormat.Png);
+      b.Save(StartupGuard.Data("desktop-check.png"),ImageFormat.Png);
      }
      WriteDiagnostics();
      TrayTip(Ui.Text("桌面截图已保存到 data 文件夹。","Desktop capture saved to the data folder."));
@@ -683,7 +858,7 @@ namespace DesktopZones {
   }
 
   internal void TrayTip(string text){tray.ShowBalloonTip(3500,Ui.Text("桌面分区","DesktopZones"),text,ToolTipIcon.Info);}
-  internal void Log(string text){try{File.AppendAllText(Path.Combine(Root,"data","errors.log"),DateTime.Now.ToString("s")+" "+text+Environment.NewLine,Encoding.UTF8);}catch{}}
+  internal void Log(string text){try{File.AppendAllText(StartupGuard.Data("errors.log"),DateTime.Now.ToString("s")+" "+text+Environment.NewLine,Encoding.UTF8);}catch{}}
 
   internal void WriteDiagnostics(){
    var b=new StringBuilder();
@@ -695,8 +870,8 @@ namespace DesktopZones {
     b.AppendLine("Overlay: "+Native.Describe(o.Handle));
     b.AppendLine("Editing="+o.Editing+" monitor="+o.Display.DeviceName);
    }
-   File.WriteAllText(Path.Combine(Root,"data","diagnostics.txt"),b.ToString(),Encoding.UTF8);
-   File.WriteAllText(Path.Combine(Root,"data","grid-calibration.txt"),Metrics.Calibration??"Calibration unavailable",Encoding.UTF8);
+   File.WriteAllText(StartupGuard.Data("diagnostics.txt"),b.ToString(),Encoding.UTF8);
+   File.WriteAllText(StartupGuard.Data("grid-calibration.txt"),Metrics.Calibration??"Calibration unavailable",Encoding.UTF8);
   }
 
   internal void Exit(){
@@ -704,7 +879,8 @@ namespace DesktopZones {
    exiting=true;
    Save();
    File.WriteAllText(StartupGuard.ExitMarker,DateTime.UtcNow.ToString("o"));
-   watch.Stop();saveTimer.Stop();renderTimer.Stop();dpiTimer.Stop();trimTimer.Stop();
+   watch.Stop();saveTimer.Stop();renderTimer.Stop();dpiTimer.Stop();trimTimer.Stop();iconRestoreTimer.Stop();
+   pendingIconRestores.Clear();
    if(flashTimer!=null){flashTimer.Stop();flashTimer.Dispose();flashTimer=null;}
    Microsoft.Win32.SystemEvents.DisplaySettingsChanged-=OnDisplaySettingsChanged;
    Microsoft.Win32.SystemEvents.SessionEnding-=SessionEnding;
@@ -712,11 +888,49 @@ namespace DesktopZones {
    RestoreDesktopIconsIfNeeded();
    tray.Visible=false;tray.Dispose();
    foreach(var o in Overlays)o.Dispose();
+   if(Capsules!=null){Capsules.Dispose();Capsules=null;}
    if(Editor!=null&&!Editor.IsDisposed)Editor.Dispose();
    Effects.ClearWallpaperCache();
    try{TaskbarManager.Shutdown();}catch(Exception error){Log(error.ToString());}
-   receiver.Dispose();watch.Dispose();saveTimer.Dispose();renderTimer.Dispose();dpiTimer.Dispose();trimTimer.Dispose();
+   receiver.Dispose();watch.Dispose();saveTimer.Dispose();renderTimer.Dispose();dpiTimer.Dispose();trimTimer.Dispose();iconRestoreTimer.Dispose();
    ExitThread();
+  }
+
+  void ScheduleIconRestore(IEnumerable<IconRestoreTarget> targets){
+   if(targets==null)return;
+   foreach(var t in targets)if(t!=null)pendingIconRestores.Add(t);
+   iconRestoreAttempts=0;
+   iconRestoreTimer.Stop();
+   iconRestoreTimer.Start();
+  }
+
+  void OnIconRestoreTick(object sender,EventArgs e){
+   if(exiting||pendingIconRestores.Count==0){
+    iconRestoreTimer.Stop();
+    return;
+   }
+   iconRestoreAttempts++;
+   int matched;
+   bool autoArrange;
+   DesktopShellCatalog.TrySetDesktopIconPositions(pendingIconRestores,out matched,out autoArrange);
+   if(autoArrange){
+    pendingIconRestores.Clear();
+    iconRestoreTimer.Stop();
+    var message=Ui.Text("文件已放回。桌面开启了「自动排列图标」，原图标位置未恢复。可通过右键桌面 → 查看关闭该选项。",
+     "Files were returned. Auto arrange icons is on, so their desktop positions were skipped. You can turn it off under Desktop > View.");
+    SetStatus(message);
+    if(tray!=null)TrayTip(message);
+    return;
+   }
+   foreach(var t in pendingIconRestores){
+    if(t.MatchedOnce)t.AppliedPasses++;
+   }
+   // Keep each item for 2 confirmation passes after appearing so Explorer's late layout wave cannot override it
+   pendingIconRestores.RemoveAll(t=>t.AppliedPasses>=2);
+   if(pendingIconRestores.Count==0||iconRestoreAttempts>=16){
+    pendingIconRestores.Clear();
+    iconRestoreTimer.Stop();
+   }
   }
  }
 
@@ -732,7 +946,7 @@ namespace DesktopZones {
     Ui.Load();
     if(args.Contains("--configure-startup")){Directory.CreateDirectory(StartupGuard.Data("."));File.WriteAllText(StartupGuard.Data("startup-configured-v3.txt"),StartupGuard.Configure(!args.Contains("--disable")));return;}
     if(args.Contains("--health-check")){File.WriteAllText(StartupGuard.Data("health-check.txt"),StartupGuard.MainStatus().ToString());return;}
-    if(args.Contains("--metrics")){File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"metrics.txt"),DesktopMetrics.Read().ToString());return;}
+    if(args.Contains("--metrics")){File.WriteAllText(StartupGuard.Data("metrics.txt"),DesktopMetrics.Read().ToString());return;}
     if(args.Contains("--startup-check")||args.Contains("--guard-demo")){StartupGuard.Run(args.Contains("--guard-demo"));return;}
     if(args.Contains("--request-exit")){Native.PostMessage(Native.FindWindow(null,StartupGuard.ReceiverTitle),0x8006,IntPtr.Zero,IntPtr.Zero);return;}
     StartupGuard.Trace("launch background="+args.Contains("--background"));
@@ -747,7 +961,8 @@ namespace DesktopZones {
      }
      Application.SetUnhandledExceptionMode(UnhandledExceptionMode.CatchException);
      Application.ThreadException+=delegate(object s,ThreadExceptionEventArgs e){
-      File.AppendAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"data","fatal.log"),e.Exception.ToString());
+      StartupGuard.RestorePureWallpaper();
+      StartupGuard.LogError("fatal.log",e.Exception);
       MessageBox.Show(Ui.Text("发生错误，请重启程序：\n","An error occurred. Please restart the app:\n")+e.Exception.Message,Ui.Text("桌面分区","DesktopZones"));
      };
      Application.Run(new Controller(args.Contains("--background")));
@@ -755,7 +970,7 @@ namespace DesktopZones {
    }catch(Exception e){
     Environment.ExitCode=1;
     StartupGuard.Trace("startup failed: "+e);
-    File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"startup-error.txt"),e.ToString());
+    StartupGuard.LogError("startup-error.txt",e);
     if(!args.Contains("--background"))MessageBox.Show(Ui.Text("无法启动桌面分区：\n","Could not start DesktopZones:\n")+e.Message,Ui.Text("桌面分区","DesktopZones"));
    }
   }

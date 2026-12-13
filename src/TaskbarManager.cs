@@ -140,21 +140,6 @@ namespace DesktopZones {
    return found;
   }
 
-  internal static void StopExternalInstances(){
-   var owned=ManagedProcess();
-   foreach(var process in Process.GetProcessesByName("TranslucentTB")){
-    using(process){
-     try{
-      if(process.SessionId==sessionId&&(owned==null||process.Id!=owned.Id)){
-       if(!process.CloseMainWindow()||!process.WaitForExit(600)){
-        if(!process.HasExited){process.Kill();process.WaitForExit(1200);}
-       }
-      }
-     }catch{}
-    }
-   }
-  }
-
   internal static string Sync(Layout layout){
    if(installing)return null;
    if(!layout.TaskbarEnabled){
@@ -162,10 +147,10 @@ namespace DesktopZones {
     return null;
    }
    if(IsExternalRunning()){
-    StopExternalInstances();
-    if(IsExternalRunning())return Ui.Text(
-     "已有单独运行的 TranslucentTB。请从它的托盘菜单退出，再重新启用集成。",
-     "TranslucentTB is already running separately. Exit it from its tray menu before enabling integration.");
+    Shutdown();
+    return Ui.Text(
+     "检测到独立运行的 TranslucentTB。请从它的托盘菜单退出后，再启用桌面分区的任务栏集成。",
+     "TranslucentTB is running separately. Exit it from its own tray menu before enabling DesktopZones integration.");
    }
    var owned=ManagedProcess();
    var executable=owned==null?FindPortable():owned.StartInfo.FileName;
@@ -199,18 +184,19 @@ namespace DesktopZones {
    }
   }
 
-  internal static void InstallPortableAsync(Action<string> onProgress,Action<bool,string> onComplete){
+  internal static void InstallPortableAsync(Action<string> onProgress,Action<bool,string> onComplete,string localPackage=null){
    if(installing)return;
    installing=true;
    ThreadPool.QueueUserWorkItem(delegate{
-    string tempZip=Path.Combine(Path.GetTempPath(),"DesktopZones-TTB-"+Guid.NewGuid().ToString("N")+".zip");
+    string tempZip=localPackage??Path.Combine(Path.GetTempPath(),"DesktopZones-TTB-"+Guid.NewGuid().ToString("N")+".zip");
     string tempExtract=Path.Combine(Path.GetTempPath(),"DesktopZones-TTB-ext-"+Guid.NewGuid().ToString("N"));
     string targetDir=InstallDirectory();
     string stagedDir=targetDir+".staging-"+Guid.NewGuid().ToString("N");
     try{
-     ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
-     if(onProgress!=null)onProgress(Ui.Text("正在连接下载源…","Connecting to download…"));
-     using(var wc=new WebClient()){
+     if(localPackage==null){
+      ServicePointManager.SecurityProtocol=SecurityProtocolType.Tls12;
+      if(onProgress!=null)onProgress(Ui.Text("正在连接下载源…","Connecting to download…"));
+      using(var wc=new WebClient()){
       wc.Headers.Add("User-Agent","DesktopZones/2.0");
       int lastPct=-1;
       wc.DownloadProgressChanged+=delegate(object s,DownloadProgressChangedEventArgs e){
@@ -228,6 +214,7 @@ namespace DesktopZones {
       wc.DownloadFileAsync(new Uri(PortableDownloadUrl),tempZip);
       doneEvt.Wait();
       if(dlErr!=null)throw dlErr;
+      }
      }
 
      if(onProgress!=null)onProgress(Ui.Text("正在解压并配置组件…","Extracting & configuring…"));
@@ -249,9 +236,10 @@ namespace DesktopZones {
      if(onComplete!=null)onComplete(true,Ui.Text("TranslucentTB 安装完成。","TranslucentTB installation complete."));
     }catch(Exception ex){
      installing=false;
-     if(onComplete!=null)onComplete(false,Ui.Text("自动安装失败：","Auto-install failed: ")+ex.Message);
+     if(onComplete!=null)onComplete(false,Ui.Text("安装失败：","Installation failed: ")+ex.Message+
+      (localPackage==null?Ui.Text("。可从本地导入官方便携 ZIP。",". You can import the official portable ZIP locally."):""));
     }finally{
-     try{if(File.Exists(tempZip))File.Delete(tempZip);}catch{}
+     try{if(localPackage==null&&File.Exists(tempZip))File.Delete(tempZip);}catch{}
      try{if(Directory.Exists(tempExtract))Directory.Delete(tempExtract,true);}catch{}
      try{if(Directory.Exists(stagedDir))Directory.Delete(stagedDir,true);}catch{}
     }

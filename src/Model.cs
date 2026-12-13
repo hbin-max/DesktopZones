@@ -9,7 +9,7 @@ using System.Text;
 using System.Windows.Forms;
 
 namespace DesktopZones {
- [DataContract] public class Zone {
+  [DataContract] public class Zone {
   [DataMember] public string Id=Guid.NewGuid().ToString("N");
   [DataMember] public string Name="新分区";
   [DataMember] public string Subtitle="";
@@ -36,6 +36,21 @@ namespace DesktopZones {
   [DataMember] public bool SoftShadow=false;
   [DataMember] public bool Locked=false;
   [DataMember] public bool Hidden=false;
+  [DataMember] public string ZoneMode="frame";
+  [DataMember] public string FolderPath="";
+  [DataMember] public bool Collapsed=false;
+  [DataMember] public string CapsuleStyle="pill";
+  [DataMember] public string CapsuleCorner="round";
+  [DataMember] public string CapsuleLength="medium";
+  [DataMember] public bool ShowCapsuleIcon=false;
+  [DataMember] public string CapsuleIcon="folder";
+  [DataMember] public string ExpandTrigger="click";
+  [DataMember] public string ContentView="grid";
+  [DataMember] public bool AutoCollapse=true;
+  [DataMember] public bool ExpandFollowsCapsule=false;
+  [DataMember] public bool CapsuleSnap=false;
+  [DataMember] public bool CapsuleLocked=false;
+  [DataMember] public double CapsuleX=-1, CapsuleY=-1;
 
   [OnDeserializing] void TitleDefaults(StreamingContext context){
    Subtitle="";
@@ -56,6 +71,22 @@ namespace DesktopZones {
    SoftShadow=false;
    Locked=false;
    Hidden=false;
+   ZoneMode="frame";
+   FolderPath="";
+   Collapsed=false;
+   CapsuleStyle="pill";
+   CapsuleCorner="round";
+   CapsuleLength="medium";
+   ShowCapsuleIcon=false;
+   CapsuleIcon="folder";
+   ExpandTrigger="click";
+   ContentView="grid";
+   AutoCollapse=true;
+   ExpandFollowsCapsule=false;
+   CapsuleSnap=false;
+   CapsuleLocked=false;
+   CapsuleX=-1;
+   CapsuleY=-1;
   }
 
   internal static int PercentToByte(int percent){return Clamp((int)Math.Round(percent*255.0/100.0,MidpointRounding.AwayFromZero),0,255);}
@@ -89,7 +120,23 @@ namespace DesktopZones {
     BorderAlpha=BorderAlpha,
     SoftShadow=SoftShadow,
     Locked=Locked,
-    Hidden=Hidden
+    Hidden=Hidden,
+    ZoneMode=ZoneMode,
+    FolderPath=FolderPath,
+    Collapsed=Collapsed,
+    CapsuleStyle=CapsuleStyle,
+    CapsuleCorner=CapsuleCorner,
+    CapsuleLength=CapsuleLength,
+    ShowCapsuleIcon=ShowCapsuleIcon,
+    CapsuleIcon=CapsuleIcon,
+    ExpandTrigger=ExpandTrigger,
+    ContentView=ContentView,
+    AutoCollapse=AutoCollapse,
+    ExpandFollowsCapsule=ExpandFollowsCapsule,
+    CapsuleSnap=CapsuleSnap,
+    CapsuleLocked=CapsuleLocked,
+    CapsuleX=CapsuleX,
+    CapsuleY=CapsuleY
    };
   }
 
@@ -113,6 +160,17 @@ namespace DesktopZones {
    BorderWidth=src.BorderWidth;
    BorderAlpha=src.BorderAlpha;
    SoftShadow=src.SoftShadow;
+   CapsuleStyle=src.CapsuleStyle;
+   CapsuleCorner=src.CapsuleCorner;
+   CapsuleLength=src.CapsuleLength;
+   ShowCapsuleIcon=src.ShowCapsuleIcon;
+   CapsuleIcon=src.CapsuleIcon;
+   ExpandTrigger=src.ExpandTrigger;
+   ContentView=src.ContentView;
+   AutoCollapse=src.AutoCollapse;
+   ExpandFollowsCapsule=src.ExpandFollowsCapsule;
+   CapsuleSnap=src.CapsuleSnap;
+   CapsuleLocked=src.CapsuleLocked;
   }
 
   internal void Normalize(){
@@ -139,6 +197,41 @@ namespace DesktopZones {
    if(string.IsNullOrWhiteSpace(Name))Name=Ui.Text("未命名分区","Untitled zone");
    if(Name.Length>60)Name=Name.Substring(0,60);
    if(string.IsNullOrWhiteSpace(Id))Id=Guid.NewGuid().ToString("N");
+   ZoneMode=ZoneModes.Normalize(ZoneMode);
+   FolderPath=(FolderPath??"").Trim();
+   CapsuleStyle=CapsuleStyles.Normalize(CapsuleStyle);
+   CapsuleCorner=CapsuleCorners.Normalize(CapsuleCorner);
+   CapsuleLength=CapsuleLengths.Normalize(CapsuleLength);
+   CapsuleIcon=CapsuleIcons.Normalize(CapsuleIcon);
+   ExpandTrigger=ExpandTriggers.Normalize(ExpandTrigger);
+   ContentView=ContentViews.Normalize(ContentView);
+   if(double.IsNaN(CapsuleX)||double.IsInfinity(CapsuleX)||CapsuleX<0)CapsuleX=-1;
+   else CapsuleX=Math.Max(0,Math.Min(0.96,CapsuleX));
+   if(double.IsNaN(CapsuleY)||double.IsInfinity(CapsuleY)||CapsuleY<0)CapsuleY=-1;
+   else CapsuleY=Math.Max(0,Math.Min(0.96,CapsuleY));
+  }
+
+  internal bool UsesCapsuleWindow(bool hostedDesktopMode){
+   if(ZoneMode==ZoneModes.Portal)return true;
+   if(hostedDesktopMode)return true;
+   return ZoneMode==ZoneModes.Hosted&&Collapsed;
+  }
+
+  internal Point CapsulePixelOrigin(Screen s,Size capsuleSize){
+   var a=s.WorkingArea;
+   double fx=CapsuleX>=0?CapsuleX:X;
+   double fy=CapsuleY>=0?CapsuleY:Y;
+   int px=a.X+(int)Math.Round(fx*a.Width);
+   int py=a.Y+(int)Math.Round(fy*a.Height);
+   px=Math.Max(a.Left,Math.Min(Math.Max(a.Left,a.Right-capsuleSize.Width),px));
+   py=Math.Max(a.Top,Math.Min(Math.Max(a.Top,a.Bottom-capsuleSize.Height),py));
+   return new Point(px,py);
+  }
+
+  internal void SetCapsuleFromPixels(Point screenTopLeft,Screen s){
+   var a=s.WorkingArea;
+   CapsuleX=Math.Max(0,Math.Min(0.96,(screenTopLeft.X-a.X)/(double)Math.Max(1,a.Width)));
+   CapsuleY=Math.Max(0,Math.Min(0.96,(screenTopLeft.Y-a.Y)/(double)Math.Max(1,a.Height)));
   }
 
   static double Valid(double n,double fallback){return double.IsNaN(n)||double.IsInfinity(n)?fallback:n;}
@@ -229,6 +322,8 @@ namespace DesktopZones {
   [DataMember] public int EditDesktopKey=0x45;        // Ctrl + Alt + E
   [DataMember] public bool TrimOnClose=true;
   [DataMember] public bool AutoMonitorProfile=false;
+  [DataMember] public bool HostedDesktopMode=false;
+  [DataMember] public string LooseIconsPolicy="capsule";
   [DataMember] public string WindowBackdrop="solid";
   [DataMember] public bool TaskbarEnabled=false;
   [DataMember] public string TaskbarMode="clear";
@@ -257,6 +352,8 @@ namespace DesktopZones {
    HotkeyEditDesktop=true;EditDesktopModifiers=3;EditDesktopKey=0x45;
    TrimOnClose=true;
    AutoMonitorProfile=false;
+   HostedDesktopMode=false;
+   LooseIconsPolicy="capsule";
    WindowBackdrop="solid";
    TaskbarEnabled=false;
    TaskbarMode="clear";
@@ -269,6 +366,7 @@ namespace DesktopZones {
   public void Normalize(){Normalize(true);}
   internal void Normalize(bool rebindScreens){
    if(WindowBackdrop!="mica"&&WindowBackdrop!="acrylic")WindowBackdrop="solid";
+   if(LooseIconsPolicy!="hide")LooseIconsPolicy="capsule";
    if(SettingsModifiers<=0)SettingsModifiers=3;if(SettingsKey<=0)SettingsKey=0x44;
    if(CloseEditorModifiers<=0)CloseEditorModifiers=3;if(CloseEditorKey<=0)CloseEditorKey=0x51;
    if(ExitAppModifiers<=0)ExitAppModifiers=3;if(ExitAppKey<=0)ExitAppKey=0x58;
@@ -484,6 +582,52 @@ namespace DesktopZones {
    l.Zones.Add(new Zone{Name=Ui.Text("临时文件","Temporary files"),ScreenName=s,X=.49,Y=.54,W=.19,H=.34});
    l.Zones.Add(new Zone{Name=Ui.Text("正在进行","In progress"),ScreenName=s,X=.70,Y=.54,W=.26,H=.34});
    return l;
+  }
+ }
+
+ internal static class ZoneModes {
+  internal const string Frame="frame", Portal="portal", Hosted="hosted";
+  internal static string Normalize(string v){
+   if(string.Equals(v,Portal,StringComparison.OrdinalIgnoreCase))return Portal;
+   if(string.Equals(v,Hosted,StringComparison.OrdinalIgnoreCase))return Hosted;
+   return Frame;
+  }
+ }
+
+ internal static class CapsuleStyles {
+  internal const string Icon="icon", Pill="pill";
+  internal static string Normalize(string v){
+   return string.Equals(v,Icon,StringComparison.OrdinalIgnoreCase)?Icon:Pill;
+  }
+ }
+
+ internal static class CapsuleCorners {
+  internal const string Round="round", Square="square";
+  internal static string Normalize(string v){
+   return string.Equals(v,Square,StringComparison.OrdinalIgnoreCase)?Square:Round;
+  }
+ }
+
+ internal static class CapsuleLengths {
+  internal const string Short="short", Medium="medium", Long="long";
+  internal static string Normalize(string v){
+   if(string.Equals(v,Short,StringComparison.OrdinalIgnoreCase))return Short;
+   if(string.Equals(v,Long,StringComparison.OrdinalIgnoreCase))return Long;
+   return Medium;
+  }
+ }
+
+ internal static class ExpandTriggers {
+  internal const string Click="click", Hover="hover";
+  internal static string Normalize(string v){
+   return string.Equals(v,Hover,StringComparison.OrdinalIgnoreCase)?Hover:Click;
+  }
+ }
+
+ internal static class ContentViews {
+  internal const string Grid="grid", List="list";
+  internal static string Normalize(string v){
+   return string.Equals(v,List,StringComparison.OrdinalIgnoreCase)?List:Grid;
   }
  }
 

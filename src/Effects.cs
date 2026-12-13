@@ -1,13 +1,14 @@
-using System;
+﻿using System;
 using System.Collections.Generic;
 using System.Diagnostics;
 using System.Drawing;
 using System.Drawing.Drawing2D;
 using System.Drawing.Imaging;
 using System.IO;
+using System.Linq;
 using System.Runtime.InteropServices;
+using System.Security.Cryptography;
 using System.Text;
-using System.Text.RegularExpressions;
 using System.Windows.Forms;
 
 namespace DesktopZones {
@@ -78,11 +79,67 @@ namespace DesktopZones {
   static extern bool SystemParametersInfo(uint action,uint param,StringBuilder result,uint winIni);
 
   static Bitmap grainTile;
-  static readonly Dictionary<string,Bitmap> blurredCache=new Dictionary<string,Bitmap>();
-  static readonly Dictionary<string,Bitmap> rawSmallCache=new Dictionary<string,Bitmap>();
-  static readonly Dictionary<string,Bitmap> sharpCache=new Dictionary<string,Bitmap>();
   static readonly Dictionary<string,Bitmap> customImageCache=new Dictionary<string,Bitmap>();
-  static string cachedWallpaperKey;
+  static readonly Dictionary<string,WallpaperCache> wallpaperCaches=new Dictionary<string,WallpaperCache>();
+  static readonly Dictionary<string,WallpaperSources> wallpaperSources=new Dictionary<string,WallpaperSources>();
+
+  sealed class WallpaperCache:IDisposable {
+   internal string Key;
+   internal readonly Dictionary<int,Bitmap> Blurred=new Dictionary<int,Bitmap>();
+   internal Bitmap Small,Sharp;
+   internal bool MismatchedAspect;
+   public void Dispose(){
+    foreach(var bitmap in Blurred.Values)bitmap.Dispose();
+    if(Small!=null)Small.Dispose();
+    if(Sharp!=null)Sharp.Dispose();
+   }
+  }
+
+  [ComImport,Guid("B92B56A9-8B55-4E14-9A89-0199BBB6F93B"),InterfaceType(ComInterfaceType.InterfaceIsIUnknown)]
+  interface IDesktopWallpaper {
+   [PreserveSig] int SetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitor,[MarshalAs(UnmanagedType.LPWStr)] string path);
+   [PreserveSig] int GetWallpaper([MarshalAs(UnmanagedType.LPWStr)] string monitor,[MarshalAs(UnmanagedType.LPWStr)] out string path);
+   [PreserveSig] int GetMonitorDevicePathAt(uint index,[MarshalAs(UnmanagedType.LPWStr)] out string monitor);
+   [PreserveSig] int GetMonitorDevicePathCount(out uint count);
+   [PreserveSig] int GetMonitorRECT([MarshalAs(UnmanagedType.LPWStr)] string monitor,out Native.RECT bounds);
+  }
+
+  static bool TryGetSystemWallpaper(Screen display,out string path){
+   path=null;
+   object instance=null;
+   try{
+    instance=Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("C2CF3110-460E-4FC1-B9D0-8A1C0C9CC4BD")));
+    var wallpaper=(IDesktopWallpaper)instance;
+    var id=FindWallpaperMonitor(wallpaper,display.Bounds);
+    if(id!=null)return wallpaper.GetWallpaper(id,out path)==0;
+   }catch(COMException){}catch(InvalidCastException){}
+   finally{if(instance!=null)Marshal.ReleaseComObject(instance);}
+   return false;
+  }
+
+  static string FindWallpaperMonitor(IDesktopWallpaper wallpaper,Rectangle display){
+   uint count;
+   if(wallpaper.GetMonitorDevicePathCount(out count)!=0)return null;
+   string matched=null;
+   for(uint i=0;i<count;i++){
+    string id;
+    Native.RECT bounds;
+    if(wallpaper.GetMonitorDevicePathAt(i,out id)!=0||wallpaper.GetMonitorRECT(id,out bounds)!=0)continue;
+    if(Rectangle.FromLTRB(bounds.L,bounds.T,bounds.R,bounds.B)!=display)continue;
+    if(matched!=null)return null;
+    matched=id;
+   }
+   return matched;
+  }
+
+  internal static string WallpaperMonitorIdentity(Rectangle bounds){
+   object instance=null;
+   try{
+    instance=Activator.CreateInstance(Type.GetTypeFromCLSID(new Guid("C2CF3110-460E-4FC1-B9D0-8A1C0C9CC4BD")));
+    return FindWallpaperMonitor((IDesktopWallpaper)instance,bounds);
+   }catch(COMException){return null;}catch(InvalidCastException){return null;}
+   finally{if(instance!=null)Marshal.ReleaseComObject(instance);}
+  }
 
   internal static StylePreset[] BuiltInPresets(){
    return new[]{
@@ -139,59 +196,6 @@ namespace DesktopZones {
    });
   }
 
-  // Tier 2: Detect active Wallpaper Engine wallpaper image / preview when Wallpaper Engine is running
-  static string ResolveWallpaperEngineImagePath(int monitorIndex){
-   try{
-    string weDir=null;
-    foreach(var name in new[]{"wallpaper64","wallpaper32"}){
-     var procs=Process.GetProcessesByName(name);
-     foreach(var p in procs){
-      try{
-       if(p.MainModule!=null&&!string.IsNullOrEmpty(p.MainModule.FileName)){
-        weDir=Path.GetDirectoryName(p.MainModule.FileName);
-        break;
-       }
-      }catch{}
-      finally{p.Dispose();}
-     }
-     if(weDir!=null)break;
-    }
-    if(weDir==null)return null;
-    string cfgPath=Path.Combine(weDir,"config.json");
-    if(!File.Exists(cfgPath))return null;
-    string json=File.ReadAllText(cfgPath,Encoding.UTF8);
-    int idx=json.IndexOf("\"selectedwallpapers\"",StringComparison.OrdinalIgnoreCase);
-    if(idx<0)return null;
-    string slice=json.Substring(idx,Math.Min(2400,json.Length-idx));
-    string monKey="\"Monitor"+monitorIndex+"\"";
-    int mIdx=slice.IndexOf(monKey,StringComparison.OrdinalIgnoreCase);
-    if(mIdx<0)mIdx=slice.IndexOf("\"Monitor0\"",StringComparison.OrdinalIgnoreCase);
-    if(mIdx<0)return null;
-    var match=Regex.Match(slice.Substring(mIdx,Math.Min(500,slice.Length-mIdx)),"\"file\"\\s*:\\s*\"([^\"]+)\"");
-    if(!match.Success)return null;
-    string rawFile=match.Groups[1].Value.Replace("\\\\","\\").Replace("/","\\");
-    if(File.Exists(rawFile)){
-     string ext=Path.GetExtension(rawFile).ToLowerInvariant();
-     if(ext==".jpg"||ext==".jpeg"||ext==".png"||ext==".bmp"||ext==".gif")return rawFile;
-    }
-    string folder=Directory.Exists(rawFile)?rawFile:Path.GetDirectoryName(rawFile);
-    if(string.IsNullOrEmpty(folder)||!Directory.Exists(folder))return null;
-    string proj=Path.Combine(folder,"project.json");
-    if(File.Exists(proj)){
-     var pm=Regex.Match(File.ReadAllText(proj,Encoding.UTF8),"\"preview\"\\s*:\\s*\"([^\"]+)\"");
-     if(pm.Success){
-      string pf=Path.Combine(folder,pm.Groups[1].Value.Replace("/","\\"));
-      if(File.Exists(pf))return pf;
-     }
-    }
-    foreach(var cand in new[]{"preview.jpg","preview.png","preview.gif"}){
-     string cf=Path.Combine(folder,cand);
-     if(File.Exists(cf))return cf;
-    }
-   }catch{}
-   return null;
-  }
-
   static bool IsWallpaperEngineRunning(){
    try{
     foreach(var name in new[]{"wallpaper64","wallpaper32"}){
@@ -205,10 +209,14 @@ namespace DesktopZones {
   }
 
   // Tier 3: Standard Windows static wallpaper path
-  internal static string ResolveStaticWallpaperPath(){
+  internal static string ResolveStaticWallpaperPath(Screen display=null){
    // Never return the hidden Windows static wallpaper (e.g. default blue Bloom) while Wallpaper Engine
    // is actively rendering a live scene on top of it — otherwise zones would blur the wrong hidden wallpaper!
-   if(IsWallpaperEngineRunning())return null;
+   if(IsWallpaperEngineRunning()||HasProcess("Lively")||HasProcess("Lively.UI.WinUI"))return null;
+   display=display??Screen.PrimaryScreen;
+   string current;
+   if(display!=null&&TryGetSystemWallpaper(display,out current))return File.Exists(current)?current:null;
+   if(Screen.AllScreens.Length!=1)return null;
    try{
     var sb=new StringBuilder(520);
     if(SystemParametersInfo(0x0073,(uint)sb.Capacity,sb,0)){
@@ -216,11 +224,15 @@ namespace DesktopZones {
      if(!string.IsNullOrWhiteSpace(p)&&File.Exists(p))return p;
     }
    }catch{}
-   try{
-    var transcoded=Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ApplicationData),"Microsoft","Windows","Themes","TranscodedWallpaper");
-    if(File.Exists(transcoded))return transcoded;
-   }catch{}
    return null;
+  }
+
+  static bool HasProcess(string name){
+   try{
+    var processes=Process.GetProcessesByName(name);
+    foreach(var process in processes)process.Dispose();
+    return processes.Length>0;
+   }catch{return false;}
   }
 
   // Tier 1: Capture exact pixel-aligned live wallpaper frame from Wallpaper Engine render window only
@@ -262,10 +274,15 @@ namespace DesktopZones {
      return true;
     },IntPtr.Zero);
 
-    foreach(var hwnd in candidates){
+    foreach(var hwnd in candidates.OrderBy(h=>{
+     Native.RECT bounds;
+     return Native.GetWindowRect(h,out bounds)&&Rectangle.FromLTRB(bounds.L,bounds.T,bounds.R,bounds.B)==display.Bounds?0:1;
+    })){
      Native.RECT r;if(!Native.GetWindowRect(hwnd,out r))continue;
      int w=r.R-r.L, h=r.B-r.T;
      if(w<400||h<300)continue;
+     var windowBounds=Rectangle.FromLTRB(r.L,r.T,r.R,r.B);
+     if(!windowBounds.Contains(display.Bounds))continue;
      using(var full=new Bitmap(w,h,PixelFormat.Format32bppArgb)){
       bool ok=false;
       using(var g=Graphics.FromImage(full)){
@@ -280,10 +297,8 @@ namespace DesktopZones {
       using(var g=Graphics.FromImage(small)){
        g.InterpolationMode=InterpolationMode.HighQualityBilinear;
        g.PixelOffsetMode=PixelOffsetMode.Half;
-       int sx=Math.Max(0,display.Bounds.X-r.L), sy=Math.Max(0,display.Bounds.Y-r.T);
-       int sw=Math.Min(w-sx,display.Bounds.Width), sh=Math.Min(h-sy,display.Bounds.Height);
-       if(sw>50&&sh>50)g.DrawImage(full,new Rectangle(0,0,bw,bh),new Rectangle(sx,sy,sw,sh),GraphicsUnit.Pixel);
-       else g.DrawImage(full,0,0,bw,bh);
+       var crop=new Rectangle(display.Bounds.X-r.L,display.Bounds.Y-r.T,display.Bounds.Width,display.Bounds.Height);
+       g.DrawImage(full,new Rectangle(0,0,bw,bh),crop,GraphicsUnit.Pixel);
       }
       LogWallpaperSource("Tier1 live hwnd="+hwnd+" cls="+Native.Class(hwnd)+" rect="+w+"x"+h);
       return small;
@@ -295,7 +310,7 @@ namespace DesktopZones {
 
   static void LogWallpaperSource(string msg){
    try{
-    string dir=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"data");
+    string dir=StartupGuard.Data(".");
     if(Directory.Exists(dir))File.WriteAllText(Path.Combine(dir,"wallpaper-source.txt"),DateTime.Now.ToString("s")+" "+msg,Encoding.UTF8);
    }catch{}
   }
@@ -343,8 +358,10 @@ namespace DesktopZones {
   }
 
   internal static string CapturedWallpaperPath(Screen display){
-   int monIdx=display==null?0:Math.Max(0,Array.IndexOf(Screen.AllScreens,display));
-   return Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"data","wallpaper-cache-"+monIdx+".png");
+   string key=display==null?"default":display.DeviceName+"|"+display.Bounds.Width+"x"+display.Bounds.Height;
+   using(var sha=SHA256.Create()){
+    return StartupGuard.Data("wallpaper-cache-"+BitConverter.ToString(sha.ComputeHash(Encoding.UTF8.GetBytes(key))).Replace("-","").Substring(0,24)+".png");
+   }
   }
 
   static string ResolveCapturedWallpaperPath(Screen display){
@@ -365,7 +382,7 @@ namespace DesktopZones {
     if(capPath!=null)sample=DownscaleImageFile(capPath,64,36);
     if(sample==null&&hostHwnd!=IntPtr.Zero)sample=TryCaptureLiveWallpaperWindow(Screen.PrimaryScreen,hostHwnd);
     if(sample==null){
-     string wePath=ResolveWallpaperEngineImagePath(0);
+     string wePath=IsWallpaperEngineRunning()?WallpaperEngine.ResolvePreview(Screen.PrimaryScreen):null;
      if(wePath!=null)sample=DownscaleImageFile(wePath,64,36);
     }
     if(sample==null){
@@ -415,15 +432,11 @@ namespace DesktopZones {
   }
 
   internal static void ClearWallpaperCache(){
-   foreach(var kv in blurredCache)kv.Value.Dispose();
-   blurredCache.Clear();
-   foreach(var kv in rawSmallCache)kv.Value.Dispose();
-   rawSmallCache.Clear();
-   foreach(var kv in sharpCache)kv.Value.Dispose();
-   sharpCache.Clear();
+   foreach(var cache in wallpaperCaches.Values)cache.Dispose();
+   wallpaperCaches.Clear();
+   wallpaperSources.Clear();
    foreach(var kv in customImageCache)kv.Value.Dispose();
    customImageCache.Clear();
-   cachedWallpaperKey=null;
   }
 
   internal static Bitmap GetCustomZoneImage(string path){
@@ -455,90 +468,89 @@ namespace DesktopZones {
    }catch{return null;}
   }
 
+  sealed class WallpaperSources {
+   internal string Capture,Engine,Static;
+   internal DateTime Checked;
+   internal Rectangle DisplayBounds;
+  }
+
+  static WallpaperSources ResolveWallpaperSources(Screen display){
+   WallpaperSources prior;
+   var now=DateTime.UtcNow;
+   if(wallpaperSources.TryGetValue(display.DeviceName,out prior)&&prior.DisplayBounds==display.Bounds&&
+      (now-prior.Checked).TotalMilliseconds>=0&&(now-prior.Checked).TotalMilliseconds<500)return prior;
+   if(wallpaperSources.Count>=16)wallpaperSources.Clear();
+   bool engineRunning=IsWallpaperEngineRunning();
+   var sources=new WallpaperSources{
+    Checked=now,DisplayBounds=display.Bounds,
+    Capture=ResolveCapturedWallpaperPath(display),
+    Engine=engineRunning?WallpaperEngine.ResolvePreview(display):null,
+    Static=engineRunning?null:ResolveStaticWallpaperPath(display)
+   };
+   wallpaperSources[display.DeviceName]=sources;
+   return sources;
+  }
+
+  static string ImageStamp(string path){
+   if(path==null)return "";
+   try{return path+"|"+File.GetLastWriteTimeUtc(path).Ticks;}
+   catch(IOException){return path;}catch(UnauthorizedAccessException){return path;}
+  }
+
+  static WallpaperCache CacheForDisplay(Screen display,WallpaperSources sources){
+   string key=display.Bounds+"|"+ImageStamp(sources.Capture)+"|"+ImageStamp(sources.Engine)+"|"+ImageStamp(sources.Static);
+   WallpaperCache cache;
+   if(wallpaperCaches.TryGetValue(display.DeviceName,out cache)){
+    if(cache.Key==key)return cache;
+    cache.Dispose();
+   }else if(wallpaperCaches.Count>=16){
+    string oldest=wallpaperCaches.Keys.First();
+    wallpaperCaches[oldest].Dispose();
+    wallpaperCaches.Remove(oldest);
+   }
+   cache=new WallpaperCache{Key=key};
+   wallpaperCaches[display.DeviceName]=cache;
+   return cache;
+  }
+
   internal static Bitmap GetBlurredWallpaper(Screen display,IntPtr hostHwnd=default(IntPtr),int blurStrength=5){
    if(display==null||blurStrength<=0)return null;
    int r=Math.Max(1,Math.Min(16,blurStrength));
-   int monIdx=Math.Max(0,Array.IndexOf(Screen.AllScreens,display));
-   string capPath=ResolveCapturedWallpaperPath(display);
-   bool weRunning=IsWallpaperEngineRunning();
-   string wePath=ResolveWallpaperEngineImagePath(monIdx);
-   string staticPath=weRunning?null:ResolveStaticWallpaperPath();
-   string keySource=capPath!=null?("CAP|"+capPath):(weRunning?"WE_LIVE":(wePath!=null?("WE|"+wePath):(staticPath!=null?("ST|"+staticPath):"LIVE")));
-   string key=keySource+"|"+display.Bounds.Width+"x"+display.Bounds.Height;
-   try{
-    if(capPath!=null)key+="|"+File.GetLastWriteTimeUtc(capPath).Ticks;
-    else if(wePath!=null)key+="|"+File.GetLastWriteTimeUtc(wePath).Ticks;
-    else if(staticPath!=null)key+="|"+File.GetLastWriteTimeUtc(staticPath).Ticks;
-   }catch{}
-
-   if(cachedWallpaperKey!=key){
-    foreach(var kv in blurredCache)kv.Value.Dispose();
-    blurredCache.Clear();
-    foreach(var kv in rawSmallCache)kv.Value.Dispose();
-    rawSmallCache.Clear();
-    foreach(var kv in sharpCache)kv.Value.Dispose();
-    sharpCache.Clear();
-    cachedWallpaperKey=key;
-   }
-   string cacheSlot=display.DeviceName+"|"+r;
+   var sources=ResolveWallpaperSources(display);
+   var cache=CacheForDisplay(display,sources);
    Bitmap cached;
-   if(blurredCache.TryGetValue(cacheSlot,out cached))return cached;
-   if(blurredCache.Count>=8){
-    foreach(var kv in blurredCache)kv.Value.Dispose();
-    blurredCache.Clear();
+   if(cache.Blurred.TryGetValue(r,out cached))return cached;
+   if(cache.Blurred.Count>=6){
+    int oldest=cache.Blurred.Keys.First();
+    cache.Blurred[oldest].Dispose();
+    cache.Blurred.Remove(oldest);
    }
-
-   int bw=Math.Max(64,display.Bounds.Width/6), bh=Math.Max(64,display.Bounds.Height/6);
-   Bitmap rawBase;
-   bool isMismatchedAspect=false;
-   if(!rawSmallCache.TryGetValue(display.DeviceName,out rawBase)){
-    rawBase=CaptureWallpaperScaled(display,hostHwnd,capPath,wePath,staticPath,bw,bh,out isMismatchedAspect);
-    if(rawBase==null)return null;
-    rawSmallCache[display.DeviceName]=rawBase;
+   if(cache.Small==null){
+    int width=Math.Max(64,display.Bounds.Width/6),height=Math.Max(64,display.Bounds.Height/6);
+    cache.Small=CaptureWallpaperScaled(display,hostHwnd,sources.Capture,sources.Engine,sources.Static,width,height,out cache.MismatchedAspect);
+    if(cache.Small==null)return null;
    }
-   var small=new Bitmap(rawBase);
-
-   // Smooth, wide-range 3-pass Gaussian approximation: r=1 is light frost, r=6 is silky blur, r=12..16 is deep creamy Fluent Acrylic
-   int effR=isMismatchedAspect?Math.Max(r+4,12):Math.Max(1,(int)Math.Round(r*1.45));
-   FastBoxBlur(small,effR);
-   FastBoxBlur(small,effR);
-   FastBoxBlur(small,Math.Max(1,effR-1));
-   blurredCache[cacheSlot]=small;
-   return small;
+   var small=new Bitmap(cache.Small);
+   try{
+    int radius=cache.MismatchedAspect?Math.Max(r+4,12):Math.Max(1,(int)Math.Round(r*1.45));
+    FastBoxBlur(small,radius);
+    FastBoxBlur(small,radius);
+    FastBoxBlur(small,Math.Max(1,radius-1));
+    cache.Blurred[r]=small;
+    return small;
+   }catch{small.Dispose();throw;}
   }
 
-  // Higher-resolution crisp wallpaper slice (1/3 scale) for authentic Liquid Glass curved-bevel lens refraction
   internal static Bitmap GetSharpWallpaper(Screen display,IntPtr hostHwnd=default(IntPtr)){
    if(display==null)return null;
-   int monIdx=Math.Max(0,Array.IndexOf(Screen.AllScreens,display));
-   string capPath=ResolveCapturedWallpaperPath(display);
-   bool weRunning=IsWallpaperEngineRunning();
-   string wePath=ResolveWallpaperEngineImagePath(monIdx);
-   string staticPath=weRunning?null:ResolveStaticWallpaperPath();
-   string keySource=capPath!=null?("CAP|"+capPath):(weRunning?"WE_LIVE":(wePath!=null?("WE|"+wePath):(staticPath!=null?("ST|"+staticPath):"LIVE")));
-   string key=keySource+"|"+display.Bounds.Width+"x"+display.Bounds.Height;
-   try{
-    if(capPath!=null)key+="|"+File.GetLastWriteTimeUtc(capPath).Ticks;
-    else if(wePath!=null)key+="|"+File.GetLastWriteTimeUtc(wePath).Ticks;
-    else if(staticPath!=null)key+="|"+File.GetLastWriteTimeUtc(staticPath).Ticks;
-   }catch{}
-   if(cachedWallpaperKey!=key){
-    foreach(var kv in blurredCache)kv.Value.Dispose();
-    blurredCache.Clear();
-    foreach(var kv in rawSmallCache)kv.Value.Dispose();
-    rawSmallCache.Clear();
-    foreach(var kv in sharpCache)kv.Value.Dispose();
-    sharpCache.Clear();
-    cachedWallpaperKey=key;
+   var sources=ResolveWallpaperSources(display);
+   var cache=CacheForDisplay(display,sources);
+   if(cache.Sharp==null){
+    int width=Math.Max(160,display.Bounds.Width/3),height=Math.Max(100,display.Bounds.Height/3);
+    bool mismatch;
+    cache.Sharp=CaptureWallpaperScaled(display,hostHwnd,sources.Capture,sources.Engine,sources.Static,width,height,out mismatch);
    }
-   Bitmap cached;
-   if(sharpCache.TryGetValue(display.DeviceName,out cached))return cached;
-   int sw=Math.Max(160,display.Bounds.Width/3), sh=Math.Max(100,display.Bounds.Height/3);
-   bool mismatch;
-   Bitmap crisp=CaptureWallpaperScaled(display,hostHwnd,capPath,wePath,staticPath,sw,sh,out mismatch);
-   if(crisp==null)return null;
-   sharpCache[display.DeviceName]=crisp;
-   return crisp;
+   return cache.Sharp;
   }
 
   static Bitmap CaptureWallpaperScaled(Screen display,IntPtr hostHwnd,string capPath,string wePath,string staticPath,int targetW,int targetH,out bool mismatchedAspect){
@@ -634,11 +646,13 @@ namespace DesktopZones {
 
    var srcSharp=sharpWp;
    var srcSoft=softWp??sharpWp;
-   var dSharp=srcSharp.LockBits(new Rectangle(0,0,srcSharp.Width,srcSharp.Height),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
-   var dSoft=(srcSoft!=srcSharp)?srcSoft.LockBits(new Rectangle(0,0,srcSoft.Width,srcSoft.Height),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb):dSharp;
    var outBmp=new Bitmap(bw,bh,PixelFormat.Format32bppArgb);
-   var dOut=outBmp.LockBits(new Rectangle(0,0,bw,bh),ImageLockMode.WriteOnly,PixelFormat.Format32bppArgb);
+   BitmapData dSharp=null,dSoft=null,dOut=null;
+   bool complete=false;
    try{
+    dSharp=srcSharp.LockBits(new Rectangle(0,0,srcSharp.Width,srcSharp.Height),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb);
+    dSoft=srcSoft!=srcSharp?srcSoft.LockBits(new Rectangle(0,0,srcSoft.Width,srcSoft.Height),ImageLockMode.ReadOnly,PixelFormat.Format32bppArgb):dSharp;
+    dOut=outBmp.LockBits(new Rectangle(0,0,bw,bh),ImageLockMode.WriteOnly,PixelFormat.Format32bppArgb);
     int sw1=srcSharp.Width, sh1=srcSharp.Height, st1=dSharp.Stride;
     var pSharp=new byte[st1*sh1];
     Marshal.Copy(dSharp.Scan0,pSharp,0,pSharp.Length);
@@ -754,10 +768,12 @@ namespace DesktopZones {
      }
     }
     Marshal.Copy(pOut,0,dOut.Scan0,pOut.Length);
+    complete=true;
    }finally{
-    outBmp.UnlockBits(dOut);
-    if(srcSoft!=srcSharp)srcSoft.UnlockBits(dSoft);
-    srcSharp.UnlockBits(dSharp);
+    if(dOut!=null)outBmp.UnlockBits(dOut);
+    if(dSoft!=null&&srcSoft!=srcSharp)srcSoft.UnlockBits(dSoft);
+    if(dSharp!=null)srcSharp.UnlockBits(dSharp);
+    if(!complete)outBmp.Dispose();
    }
    return outBmp;
   }
@@ -791,7 +807,7 @@ namespace DesktopZones {
    g.PixelOffsetMode=prevOffset;
   }
 
-  internal static void DrawZoneSurface(Graphics g,Zone z,Rectangle frame,float radius,float scale,bool edit,bool selected,Bitmap blurredWallpaper,Size displaySize,Bitmap sharpWallpaper=null,bool nativeBackdrop=false){
+  internal static void DrawZoneSurface(Graphics g,Zone z,Rectangle frame,float radius,float scale,bool edit,bool selected,Bitmap blurredWallpaper,Size displaySize,Bitmap sharpWallpaper=null,bool nativeBackdrop=false,bool skipRim=false){
    string style=ZoneStyles.Normalize(z.Style);
    int bw=Math.Max(0,Math.Min(4,z.BorderWidth));
    int ba=ClampByte(z.BorderAlpha);
@@ -818,7 +834,7 @@ namespace DesktopZones {
        g.DrawImage(customBmp,new Rectangle(dx,dy,dw,dh),0,0,customBmp.Width,customBmp.Height,GraphicsUnit.Pixel,ia);
       }
       g.Restore(stImg);
-      DrawSelectionOrRim(g,path,scale,edit,selected,Color.FromArgb(ba,255,255,255),bw);
+      if(!skipRim)DrawSelectionOrRim(g,path,scale,edit,selected,Color.FromArgb(ba,255,255,255),bw);
       return;
      }
     }
@@ -831,7 +847,7 @@ namespace DesktopZones {
      int fillA=hasBlur?ClampByte((int)Math.Round(z.Alpha*0.62)):z.Alpha;
      using(var brush=new SolidBrush(Color.FromArgb(fillA,z.R,z.G,z.B)))g.FillPath(brush,path);
      int rimA=edit?190:Math.Min(ba,130);
-     DrawSelectionOrRim(g,path,scale,edit,selected,Color.FromArgb(rimA,240,248,255),bw);
+     if(!skipRim)DrawSelectionOrRim(g,path,scale,edit,selected,Color.FromArgb(rimA,240,248,255),bw);
      return;
     }
 
@@ -844,11 +860,13 @@ namespace DesktopZones {
      int washAlpha=Math.Max(10,z.Alpha/4);
      using(var brush=new SolidBrush(Color.FromArgb(washAlpha,z.R,z.G,z.B)))g.FillPath(brush,path);
      int effW=Math.Max(1,bw);
-     using(var glowPen=new Pen(Color.FromArgb(Math.Min(110,ba/2+30),z.R,z.G,z.B),Math.Max(3f,(effW+2.6f)*scale))){
-      glowPen.LineJoin=LineJoin.Round;g.DrawPath(glowPen,path);
+     if(!skipRim){
+      using(var glowPen=new Pen(Color.FromArgb(Math.Min(110,ba/2+30),z.R,z.G,z.B),Math.Max(3f,(effW+2.6f)*scale))){
+       glowPen.LineJoin=LineJoin.Round;g.DrawPath(glowPen,path);
+      }
+      var rimCol=Color.FromArgb(Math.Min(245,Math.Max(140,ba+55)),z.R,z.G,z.B);
+      DrawSelectionOrRim(g,path,scale,edit,selected,rimCol,Math.Max(1.6f,(effW+0.6f)));
      }
-     var rimCol=Color.FromArgb(Math.Min(245,Math.Max(140,ba+55)),z.R,z.G,z.B);
-     DrawSelectionOrRim(g,path,scale,edit,selected,rimCol,Math.Max(1.6f,(effW+0.6f)));
      return;
     }
 
@@ -863,10 +881,12 @@ namespace DesktopZones {
      var topCol=Color.FromArgb(topA,ClampByte(z.R+18),ClampByte(z.G+18),ClampByte(z.B+18));
      var botCol=Color.FromArgb(botA,ClampByte(z.R-16),ClampByte(z.G-16),ClampByte(z.B-12));
      using(var lg=new LinearGradientBrush(frame,topCol,botCol,LinearGradientMode.Vertical))g.FillPath(lg,path);
-     var state=g.Save();g.SetClip(path);
-     using(var hi=new Pen(Color.FromArgb(Math.Min(130,ba),255,255,255),Math.Max(1f,1.4f*scale)))g.DrawLine(hi,frame.Left,frame.Top+1,frame.Right,frame.Top+1);
-     g.Restore(state);
-     DrawSelectionOrRim(g,path,scale,edit,selected,Color.FromArgb(ba,255,255,255),bw);
+     if(!skipRim){
+      var state=g.Save();g.SetClip(path);
+      using(var hi=new Pen(Color.FromArgb(Math.Min(130,ba),255,255,255),Math.Max(1f,1.4f*scale)))g.DrawLine(hi,frame.Left,frame.Top+1,frame.Right,frame.Top+1);
+      g.Restore(state);
+      DrawSelectionOrRim(g,path,scale,edit,selected,Color.FromArgb(ba,255,255,255),bw);
+     }
      return;
     }
 
@@ -882,11 +902,13 @@ namespace DesktopZones {
      }
      int tintA=hasBlur?ClampByte((int)Math.Round(z.Alpha*0.52)):ClampByte((int)Math.Round(z.Alpha*0.18));
      using(var tint=new SolidBrush(Color.FromArgb(tintA,z.R,z.G,z.B)))g.FillRectangle(tint,frame);
-     var topBand=new Rectangle(frame.X,frame.Y,frame.Width,Math.Max(8,frame.Height/4));
-     using(var sheen=new LinearGradientBrush(topBand,Color.FromArgb(26,255,255,255),Color.FromArgb(0,255,255,255),LinearGradientMode.Vertical))
-      g.FillRectangle(sheen,topBand);
+     if(!skipRim){
+      var topBand=new Rectangle(frame.X,frame.Y,frame.Width,Math.Max(8,frame.Height/4));
+      using(var sheen=new LinearGradientBrush(topBand,Color.FromArgb(26,255,255,255),Color.FromArgb(0,255,255,255),LinearGradientMode.Vertical))
+       g.FillRectangle(sheen,topBand);
+     }
      g.Restore(state);
-     DrawSelectionOrRim(g,path,scale,edit,selected,Color.FromArgb(ba,255,255,255),bw);
+     if(!skipRim)DrawSelectionOrRim(g,path,scale,edit,selected,Color.FromArgb(ba,255,255,255),bw);
      return;
     }
 
@@ -916,7 +938,7 @@ namespace DesktopZones {
      if(z.Alpha>=20){
       using(var tb=new TextureBrush(GetGrainTile(),WrapMode.Tile))g.FillRectangle(tb,frame);
      }
-     if(bw>0){
+     if(!skipRim&&bw>0){
       var inner=Rectangle.Inflate(frame,-1,-1);
       if(inner.Width>4&&inner.Height>4){
        using(var ip=Overlay.Rounded(inner,Math.Max(0,radius-1)))
@@ -925,7 +947,7 @@ namespace DesktopZones {
       }
      }
      g.Restore(state);
-     DrawSelectionOrRim(g,path,scale,edit,selected,Color.FromArgb(ba,255,255,255),bw);
+     if(!skipRim)DrawSelectionOrRim(g,path,scale,edit,selected,Color.FromArgb(ba,255,255,255),bw);
      return;
     }
 
@@ -954,6 +976,7 @@ namespace DesktopZones {
      g.Restore(state);
 
      // Razor-thin directional Fresnel glass rim (bright top-left & bottom-right arcs, whisper-quiet sides!)
+     if(skipRim)return;
      if(edit&&selected){
       using(var pen=new Pen(Color.FromArgb(255,0,122,255),Math.Max(2.2f,2.4f*scale)))g.DrawPath(pen,path);
      }else if(bw>0){
