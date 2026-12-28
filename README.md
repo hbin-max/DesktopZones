@@ -4,9 +4,25 @@
 
 <p align="center"><a href="https://github.com/hbin-max/DesktopZones/releases/latest/download/DesktopZones-Windows-x64.zip"><strong>Download DesktopZones for Windows x64</strong></a></p>
 
-<p align="center"><strong>Organize your Windows desktop in glass zones and collapsible folder capsules.</strong><br>Keep native desktop icons visible, or archive selected items into a compact drawer you can expand when needed.</p>
+<p align="center"><strong>Organize your Windows desktop with zones, folder capsules and sticky notes.</strong><br>Keep files and tasks close at hand. Double-click empty space to hide or restore your desktop.</p>
 
 <p align="center"><a href="#product-walkthrough">Walkthrough</a> · <a href="#why-desktopzones">Why DesktopZones</a> · <a href="#what-you-can-do">Features</a> · <a href="#zone-styles-and-taskbar-control">Styles &amp; Taskbar</a> · <a href="#global-shortcuts">Shortcuts</a> · <a href="#quick-start">Quick start</a> · <a href="#sign-in-backup-and-exit">Sign-in &amp; Backup</a> · <a href="#development">Development</a></p>
+
+## What's new in v2.2
+
+| Want to… | Try this |
+| --- | --- |
+| Clear the desktop for a moment | Enable **Double-Click Blank Desktop to Hide** in **Interaction**. Choose zones, icons, both, or all including taskbars. Double-click again to restore. |
+| Keep a checklist in view | Right-click the tray icon and choose **New sticky note**. Pin or fold a note and use `Ctrl+Enter` to add or check off a task. Notes save locally. |
+| Sort new files | Open **Interaction → Smart inbox**. Try a filename before enabling rules. The first matching rule wins. Add exclusions or use `*` in the last row for everything else. Off by default. |
+| Restore a layout | Open **Profiles & Backup → History** to preview, export or restore a snapshot. You can also build frames around the icons already on your desktop. |
+| Locate a moved item | Open **File safety** from the tray. Search by name or path, compare original and current locations, and return selected or all tracked items. Name conflicts are renamed. |
+
+> **Where do my files go?** Frames only reposition icons. Archiving, dropping items into a capsule or enabling a capsule rule can move files. Hold **Ctrl** while dropping to copy. Layout snapshots exclude personal files, notes, icon positions and inbox rules. Back up archive folders separately before uninstalling. Third-party cleaners may bypass the review.
+
+This release also fixes capsule flicker when opening folders and blank content when reopening Settings. It improves scrolling, resizing and coordination with standalone TranslucentTB.
+
+[Full release notes and download](https://github.com/hbin-max/DesktopZones/releases/tag/v2.2.0) · [Changelog](CHANGELOG.md)
 
 ## Product walkthrough
 
@@ -24,7 +40,7 @@ https://github.com/user-attachments/assets/cca78371-107e-4f09-809f-2e8834ae2995
 - **4K Stylized Cover Image**: [poster.png (3840×2160)](https://github.com/hbin-max/DesktopZones/blob/9a6cc35cc6add22a191a1597eff20847c96185b7/promo/out/poster.png)
 - **Promo Source & Assets**: The motion source and assets are available in the [archived promo directory](https://github.com/hbin-max/DesktopZones/tree/9a6cc35cc6add22a191a1597eff20847c96185b7/promo/).
 
-## What's new in v2.0
+## Highlights from v2.0
 
 - **Collapsible folder capsules.** Turn a zone into a searchable drawer with grid and list views. Customize the collapsed shape, icon, size and anchor, or pin the drawer open. Select capsules directly in the Settings preview, including capsules moved away from their original frame.
 - **Archive and restore.** Move files into capsules by drag and drop, hold **Ctrl** to copy, and use the ledger to return moved items to their original folders. Cross-volume folder moves are supported. Desktop icon positions are restored when Explorer permits it, with a notice if automatic arrangement prevents placement.
@@ -36,9 +52,9 @@ https://github.com/user-attachments/assets/cca78371-107e-4f09-809f-2e8834ae2995
 
 ## Why DesktopZones
 
-Once desktop icons pile up, important projects and shortcuts quickly get lost over busy wallpapers—while heavy organizers often consume hundreds of megabytes of RAM or hijack your Windows Desktop folder.
+Project files, screenshots and shortcuts all compete for the same space. Give each group its own area, then clear the view for a presentation or screenshot.
 
-Regular zones render between the wallpaper and Explorer's native desktop icons. Files move only when you explicitly archive them or drag them into a capsule in move mode. Closing Settings releases its UI resources.
+Regular zones sit between your wallpaper and native Windows icons. Use a frame to keep files in place, or bind a folder to a capsule to browse it from your desktop.
 
 ## What you can do
 
@@ -55,7 +71,7 @@ Regular zones render between the wallpaper and Explorer's native desktop icons. 
 | **Integrated taskbar control** | Manages **TranslucentTB** cleanly with **7 independent Windows trigger states** and **5 appearance modes**, hot-reloading settings JSON and exiting cleanly when DesktopZones quits. |
 | **Pure Wallpaper mode** | Toggle zones only (**Ctrl+Alt+H**) or engage **Pure Wallpaper** (**Ctrl+Alt+B**) to hide all zones, desktop icons, and primary/secondary Windows taskbars at once—restoring everything seamlessly on toggle-off or exit. |
 | **Modern Settings & window UX** | Frameless rounded window with live sidebar search, **Solid / Win11 Mica / Acrylic** window backdrops, 8-edge border resizing, maximize (respecting work area), **F11** fullscreen, and full **Ctrl+Z / Ctrl+Y** undo/redo history. |
-| **Lightweight & bilingual** | Follows Windows display language or switches immediately between **简体中文** and **English** while keeping your zone names; trims working set automatically on close and offers manual **Trim RAM**, **Refresh**, and **Capture** tools. |
+| **Lightweight & bilingual** | Follows Windows display language or switches immediately between **简体中文** and **English** while keeping your zone names; can trim memory after Settings closes and offers manual **Trim RAM**, **Refresh**, and **Capture** tools. |
 
 ## Zone styles and taskbar control
 
@@ -83,7 +99,7 @@ All 6 global shortcuts can be customized in **Shortcuts** with conflict detectio
 | **Ctrl + Alt + E** | Enter live desktop editing mode (draw, move, and resize directly on desktop) |
 | **Ctrl + Alt + H** | Toggle visibility of all glass zone frames (keeps desktop icons visible) |
 | **Ctrl + Alt + B** | **Pure Wallpaper** — hide all zones, desktop icons, and all taskbars together; press again to restore |
-| **Ctrl + Alt + Q** | Close Settings window and release UI memory while keeping desktop zones active |
+| **Ctrl + Alt + Q** | Close Settings while keeping desktop zones active |
 | **Ctrl + Alt + X** | Safely restore desktop icons & taskbars and exit DesktopZones completely |
 
 > Inside Settings, **Ctrl+Z** undoes edits, **Ctrl+Y / Ctrl+Shift+Z** redoes edits, and **F11** toggles fullscreen.
@@ -100,7 +116,7 @@ Tested on **Windows 11 x64**, **.NET Framework 4.8 or later**, and PowerShell. T
 .\build.ps1
 ```
 
-Place `build\DesktopZones.exe` in a fixed, writable directory before regular use. All zones and settings are stored next to the executable in `data\layout.json` (UTF-8 without BOM).
+Place `build\DesktopZones.exe` in a fixed, writable directory before regular use. Layouts are saved by default next to the executable in `data\layout.json` (UTF-8 without BOM).
 
 1. Select **Edit on desktop** (or press **Ctrl+Alt+E**) to draw new zones or drag/resize existing ones directly over your wallpaper; select **Done** when finished.
 2. Or arrange and multi-align zones inside the **Zones & Layout** interactive preview, or apply one of the 5 **Quick Grid Templates** under **Profiles & Backup**.
@@ -118,6 +134,8 @@ First launch registers two tasks for the current Windows user: the main app laun
 
 ### Atomic Persistence & JSON Backup
 
+- History defaults to daily snapshots. Choose weekly or off in Profiles & Backup. With automatic backup on, DesktopZones also records pre-edit snapshots. Plain-text notes live in `data/notes.json` and the move ledger in `data/icon-ledger.json`. Keep the data folder when upgrading a portable copy. Setup does not import portable data automatically.
+
 - Saves are written to `data\layout.json.tmp`, validated by round-trip deserialization, and atomically swapped with `data\layout.json.bak` retention; damaged primary files fall back to `.bak` automatically.
 - **Profiles & Backup** supports full JSON **Export** and **Import** (undoable via **Ctrl+Z**). Language preference and scheduled tasks are managed per-machine; custom zone images store local file paths.
 
@@ -133,6 +151,7 @@ DesktopZones/
 ├── installer/         # Per-user Windows installer source
 ├── build.ps1          # One-command build script (zero NuGet dependencies)
 ├── package.ps1        # Build setup executable and ZIP
+├── CHANGELOG.md       # Bilingual release history
 ├── README.md          # English documentation
 ├── README.zh-CN.md    # Simplified Chinese documentation
 └── LICENSE            # MIT License
@@ -149,7 +168,7 @@ Get-Content .\build\selftest-result.txt
 if ($test.ExitCode -ne 0) { throw 'DesktopZones self-test failed.' }
 ```
 
-Self-tests cover layout persistence, grid alignment, caption and font handling, capsule transitions and preview selection, file archiving, and wallpaper monitor mapping. Run `.\package.ps1` to build the installer ZIP.
+Self-tests cover layout persistence, grid alignment, caption and font handling, capsule transitions, notes, double-click hiding, inbox rules, file archiving and restore, and wallpaper monitor mapping. Run `.\package.ps1` to build the installer ZIP.
 
 ## License
 

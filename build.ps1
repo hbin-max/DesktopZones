@@ -13,6 +13,7 @@ New-Item -ItemType Directory -Path $output -Force | Out-Null
 $sourceFiles = @(
     'Native.cs', 'Model.cs', 'Effects.cs', 'WallpaperEngine.cs', 'CapsuleIcons.cs', 'IconLedgerStore.cs', 'DesktopShellCatalog.cs',
     'CapsuleWindow.cs', 'CapsuleManager.cs', 'TaskbarManager.cs', 'IosControls.cs',
+    'Safety.cs', 'Notes.cs', 'UpgradeTests.cs', 'Organization.cs', 'LayoutHistory.cs', 'OrganizationUI.cs', 'OrganizationTests.cs',
     'Overlay.cs', 'Editor.cs', 'Program.cs', 'SelfTest.cs', 'DesktopMetrics.cs', 'StartupGuard.cs', 'Ui.cs'
 ) | ForEach-Object { Join-Path $source $_ }
 

@@ -10,6 +10,8 @@ using Microsoft.Win32;
 
 [assembly: AssemblyProduct("DesktopZones")]
 [assembly: AssemblyTitle("DesktopZones Setup")]
+[assembly: AssemblyVersion("2.2.0.0")]
+[assembly: AssemblyInformationalVersion("2.2.0")]
 
 namespace DesktopZonesInstaller {
  internal static class Setup {
@@ -30,8 +32,14 @@ namespace DesktopZonesInstaller {
    try{
     if(action=="--selftest"){SelfTest();return 0;}
     if(action=="--uninstall"){
-     if(MessageBox.Show(Text("卸载 DesktopZones？你的分区布局和设置将保留。","Uninstall DesktopZones? Your layouts and preferences will be kept."),Product,MessageBoxButtons.OKCancel,MessageBoxIcon.Question)!=DialogResult.OK)return 0;
      EnsureAppClosed(InstallRoot);
+     string installed=Path.Combine(InstallRoot,AppName);
+     if(File.Exists(installed)&&FileVersionInfo.GetVersionInfo(installed).FileMinorPart>=2){
+      using(var review=Process.Start(new ProcessStartInfo(installed,"--review-uninstall"){UseShellExecute=false})){
+       if(review==null)return 1;
+       review.WaitForExit();if(review.ExitCode!=0)return 0;
+      }
+     }else if(MessageBox.Show(Text("无法自动检查归档。请先备份个人文件、便签及绑定目录，不要清理个人数据。\n仍要卸载？","Cannot check archives. Back up your files, notes and linked folders first.\nContinue uninstalling?"),Product,MessageBoxButtons.YesNo,MessageBoxIcon.Warning,MessageBoxDefaultButton.Button2)!=DialogResult.Yes)return 0;
      // Run a separate copy so the installed setup EXE can be removed.
      string worker=Path.Combine(Path.GetTempPath(),"DesktopZones-Uninstall-"+Guid.NewGuid().ToString("N")+".exe");
      File.Copy(SetupPath,worker);
@@ -172,6 +180,12 @@ namespace DesktopZonesInstaller {
    var config=Path.Combine(root,"data","layout.json");
    Directory.CreateDirectory(Path.GetDirectoryName(config));
    File.WriteAllText(config,"test-layout");
+   var archive=Path.Combine(folder,"Documents","DesktopZones","Study","draft.txt");
+   var ledger=Path.Combine(root,"data","icon-ledger.json");
+   var notes=Path.Combine(root,"data","notes.json");
+   Directory.CreateDirectory(Path.GetDirectoryName(archive));
+   File.WriteAllText(archive,"personal sample");File.WriteAllText(ledger,"test-ledger");File.WriteAllText(notes,"test-notes");
+   if(FileVersionInfo.GetVersionInfo(Path.Combine(root,AppName)).FileMinorPart<2)throw new Exception("Missing uninstall review support.");
    Install(root,shortcut,key);
    if(File.ReadAllText(config)!="test-layout")throw new Exception("Reinstall changed the layout.");
    Remove(root,shortcut,key);
@@ -179,7 +193,9 @@ namespace DesktopZonesInstaller {
     if(installed!=null||File.Exists(Path.Combine(root,AppName))||File.Exists(shortcut)||File.ReadAllText(config)!="test-layout")
      throw new Exception("Uninstall did not remove program files or preserve the layout.");
    }
-   File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"setup-selftest.txt"),"PASS: install, shortcut, uninstall registration, reinstall, preserved layout, and uninstall.");
+   if(File.ReadAllText(archive)!="personal sample"||File.ReadAllText(ledger)!="test-ledger"||File.ReadAllText(notes)!="test-notes")
+    throw new Exception("Reinstall or uninstall changed the archive, ledger, or sticky notes.");
+   File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"setup-selftest.txt"),"PASS: install, shortcut, registration, reinstall and uninstall preserve layout, archive, ledger and notes.");
   }
  }
 }

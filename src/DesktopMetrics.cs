@@ -122,6 +122,36 @@ namespace DesktopZones {
    if(resizing){int right=Math.Max(left+minCols,Math.Min(maxX,(int)Math.Round((r.Right-origin.X)/(double)step.Width))),bottom=Math.Max(top+minRows,Math.Min(maxY,(int)Math.Round((r.Bottom-origin.Y)/(double)step.Height)));cols=right-left;rows=bottom-top;}
    return new Rectangle(origin.X+left*step.Width,origin.Y+top*step.Height,cols*step.Width,rows*step.Height);
   }
+  internal static bool IsDesktopBlankPoint(IntPtr listView,Point screenPt){
+   if(listView==IntPtr.Zero||!Native.IsWindow(listView))return false;
+   Native.RECT vr;
+   if(!Native.GetWindowRect(listView,out vr))return false;
+   if(!vr.Rect.Contains(screenPt))return false;
+   uint pid;
+   GetWindowThreadProcessId(listView,out pid);
+   if(pid==0)return false;
+   IntPtr process=OpenProcess(0x0038,false,pid);
+   if(process==IntPtr.Zero)return false;
+   IntPtr memory=IntPtr.Zero;
+   bool completed=true;
+   try{
+    memory=VirtualAllocEx(process,IntPtr.Zero,new UIntPtr(32),0x3000,0x04);
+    if(memory==IntPtr.Zero)return false;
+    var buf=new byte[32];
+    BitConverter.GetBytes(screenPt.X-vr.L).CopyTo(buf,0);
+    BitConverter.GetBytes(screenPt.Y-vr.T).CopyTo(buf,4);
+    UIntPtr written;
+    if(!WriteProcessMemory(process,memory,buf,new UIntPtr(32),out written)||written.ToUInt64()!=32)return false;
+    IntPtr hit;
+    completed=Native.SendMessageTimeout(listView,0x1012,IntPtr.Zero,memory,2,180,out hit)!=IntPtr.Zero; // LVM_HITTEST
+    if(!completed)return false;
+    return hit.ToInt64()<0;
+   }catch{return false;}
+   finally{
+    if(memory!=IntPtr.Zero&&completed)VirtualFreeEx(process,memory,UIntPtr.Zero,0x8000);
+    CloseHandle(process);
+   }
+  }
   public override string ToString(){return Status+"; origin="+Origin+"; available="+GridAvailable;}
  }
  internal static class Startup {

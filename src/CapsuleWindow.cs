@@ -45,9 +45,11 @@ namespace DesktopZones {
 
    void EnsureCapacity(int w,int h){
     if(dib!=IntPtr.Zero&&w<=capW&&h<=capH)return;
+    // Grow in blocks so an expanding drawer doesn't allocate a DIB every frame.
+    int nextW=Math.Max(capW,((w+63)/64)*64);
+    int nextH=Math.Max(capH,((h+63)/64)*64);
     ReleaseDib();
-    capW=Math.Max(64,Math.Max(capW,w));
-    capH=Math.Max(64,Math.Max(capH,h));
+    capW=nextW;capH=nextH;
     stride=capW*4;
     if(screenDc==IntPtr.Zero)screenDc=Native.GetDC(IntPtr.Zero);
     if(memDc==IntPtr.Zero)memDc=Native.CreateCompatibleDC(screenDc);
@@ -81,7 +83,7 @@ namespace DesktopZones {
    }
 
    internal void TrimTo(int maxW,int maxH){
-    if(dib!=IntPtr.Zero&&(capW>maxW*2||capH>maxH*2))ReleaseDib();
+    if(dib!=IntPtr.Zero&&(capW>Math.Max(64,maxW*2)||capH>Math.Max(64,maxH*2)))ReleaseDib();
    }
 
    void ReleaseDib(){
@@ -104,7 +106,8 @@ namespace DesktopZones {
   bool itemsDirty=true;
   string loadedFolderPath="";
   string loadedContentView="";
-  int loadGeneration;
+  volatile int loadGeneration;
+  readonly object iconLock=new object();
   int scrollY, maxScroll;
   int hoverIndex=-1, selectedIndex=-1;
   bool headerBtnCollapseHover, headerBtnSearchHover, headerBtnFolderHover, headerBtnPinHover;
@@ -113,6 +116,7 @@ namespace DesktopZones {
   int dragItemIndex=-1;
 
   bool isDraggingWindow;
+  bool pressedCollapsed;
   Point dragMouseStart;
   Point dragWindowStart;
   bool movedDuringMouse;
@@ -297,6 +301,7 @@ namespace DesktopZones {
   }
 
   internal void SyncFromZone(){
+   if(animTimer.Enabled&&animExpanding==!Zone.Collapsed)return;
    if(animTimer.Enabled)StopTransitionTimers();
    using(var g=CreateGraphics())scale=Math.Max(1f,g.DpiX/96f);
    RecalculateBounds();
@@ -632,6 +637,8 @@ namespace DesktopZones {
   }
 
   internal void ConfigureWatcher(){
+   if(watcher!=null&&Zone.ZoneMode==ZoneModes.Portal&&
+      string.Equals(watcher.Path,Zone.FolderPath,StringComparison.OrdinalIgnoreCase)&&watcher.EnableRaisingEvents)return;
    if(watcher!=null){watcher.EnableRaisingEvents=false;watcher.Dispose();watcher=null;}
    string reason;
    if(Zone.ZoneMode==ZoneModes.Portal
@@ -711,15 +718,17 @@ namespace DesktopZones {
      items.Add(entry);
     }
     int wantIconPx=S(48);
+    var snapshot=new List<CapsuleItemEntry>(items);
+    bool gridView=ContentViews.Normalize(Zone.ContentView)==ContentViews.Grid;
     var t=new Thread(delegate(){
-     var snapshot=new List<CapsuleItemEntry>(items);
-     bool gridView=ContentViews.Normalize(Zone.ContentView)==ContentViews.Grid;
      foreach(var entry in snapshot){
       if(gen!=loadGeneration||IsDisposed)return;
       var bmp=DesktopShellCatalog.ExtractIconBitmap(entry.Info,gridView,wantIconPx);
       if(bmp==null)continue;
-      if(gen!=loadGeneration||IsDisposed){bmp.Dispose();return;}
-      entry.IconBmp=bmp;
+      lock(iconLock){
+       if(gen!=loadGeneration||IsDisposed){bmp.Dispose();return;}
+       entry.IconBmp=bmp;
+      }
      }
      try{
       if(!IsDisposed&&IsHandleCreated){
@@ -748,8 +757,7 @@ namespace DesktopZones {
   }
 
   void DisposeItemList(){
-   DisposeItemBitmaps();
-   items.Clear();
+   lock(iconLock){DisposeItemBitmaps();items.Clear();}
   }
 
   List<int> filteredIndices(){
@@ -1341,6 +1349,7 @@ namespace DesktopZones {
     return;
    }
    if(e.Button!=MouseButtons.Left)return;
+   pressedCollapsed=Zone.Collapsed;
    dragMouseStart=Control.MousePosition;
    dragWindowStart=Location;
 
@@ -1449,6 +1458,10 @@ namespace DesktopZones {
    }
    if(e.Button!=MouseButtons.Left||wasDrag)return;
 
+   // WinForms dispatches MouseDoubleClick before the final MouseUp.
+   // Opening an item or double-clicking the header may already have collapsed
+   // the drawer. Do not apply that same release to the new surface.
+   if(pressedCollapsed!=Zone.Collapsed)return;
    if(Zone.Collapsed){
     Expand();
     return;
@@ -1528,6 +1541,7 @@ namespace DesktopZones {
   }
 
   internal int TransferFiles(IEnumerable<string> files,bool copy,out string error){
+   if(!ArchiveSafety.AllowDestination(Zone.FolderPath,out error))return 0;
    string destination=Path.GetFullPath(Zone.FolderPath).TrimEnd('\\');
    var sources=files.Where(p=>!string.IsNullOrWhiteSpace(p)).Select(Path.GetFullPath)
     .Where(p=>!string.Equals(Path.GetDirectoryName(p),destination,StringComparison.OrdinalIgnoreCase))
@@ -1653,7 +1667,10 @@ namespace DesktopZones {
       else{
        string desk=Environment.GetFolderPath(Environment.SpecialFolder.DesktopDirectory);
        var pair=new DesktopShellCatalog.ShellMovePair{SourcePath=path,DestPath=IconLedgerStore.ResolveUniqueTargetPath(desk,Path.GetFileName(path))};
-       DesktopShellCatalog.MoveItemsWithShellFallback(new[]{pair},Handle,out error);
+       bool monitoring=App.Inbox!=null&&App.Inbox.Running;
+       if(monitoring)App.Inbox.Stop();
+       try{DesktopShellCatalog.MoveItemsWithShellFallback(new[]{pair},Handle,out error);}
+       finally{if(monitoring)App.Inbox.Start();}
       }
       if(error!=null)throw new IOException(error);
       itemsDirty=true;
@@ -1789,6 +1806,7 @@ namespace DesktopZones {
 
   protected override void Dispose(bool disposing){
    if(disposing){
+    loadGeneration++;
     StopTransitionTimers();
     animTimer.Dispose();
     watcherDebounce.Stop();watcherDebounce.Dispose();

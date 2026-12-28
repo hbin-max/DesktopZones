@@ -302,6 +302,9 @@ namespace DesktopZones {
   [DataMember] public bool SnapToGrid=true;
   [DataMember] public bool ShowGuides=true;
   [DataMember] public bool DoubleClickOpensSettings=true;
+  [DataMember] public bool DoubleClickDesktopHide=false;
+  [DataMember] public string DoubleClickDesktopHideMode="pure";
+  [DataMember] public string BackupSchedule="daily";
   [DataMember] public bool HotkeySettings=true;
   [DataMember] public int SettingsModifiers=3;
   [DataMember] public int SettingsKey=0x44;           // Ctrl + Alt + D
@@ -344,6 +347,9 @@ namespace DesktopZones {
    SnapToGrid=true;
    ShowGuides=true;
    DoubleClickOpensSettings=true;
+   DoubleClickDesktopHide=false;
+   DoubleClickDesktopHideMode="pure";
+   BackupSchedule="daily";
    HotkeySettings=true;SettingsModifiers=3;SettingsKey=0x44;
    HotkeyCloseEditor=true;CloseEditorModifiers=3;CloseEditorKey=0x51;
    HotkeyExitApp=true;ExitAppModifiers=3;ExitAppKey=0x58;
@@ -367,6 +373,8 @@ namespace DesktopZones {
   internal void Normalize(bool rebindScreens){
    if(WindowBackdrop!="mica"&&WindowBackdrop!="acrylic")WindowBackdrop="solid";
    if(LooseIconsPolicy!="hide")LooseIconsPolicy="capsule";
+   if(!new[]{"zones","icons","both","pure"}.Contains(DoubleClickDesktopHideMode))DoubleClickDesktopHideMode="pure";
+   if(BackupSchedule!="off"&&BackupSchedule!="weekly")BackupSchedule="daily";
    if(SettingsModifiers<=0)SettingsModifiers=3;if(SettingsKey<=0)SettingsKey=0x44;
    if(CloseEditorModifiers<=0)CloseEditorModifiers=3;if(CloseEditorKey<=0)CloseEditorKey=0x51;
    if(ExitAppModifiers<=0)ExitAppModifiers=3;if(ExitAppKey<=0)ExitAppKey=0x58;

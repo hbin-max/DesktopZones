@@ -12,6 +12,12 @@ namespace DesktopZones {
   internal static readonly string[] Modes={"normal","opaque","clear","blur","acrylic"};
   const string PortableDownloadUrl="https://github.com/TranslucentTB/TranslucentTB/releases/latest/download/TranslucentTB-portable-x64.zip";
   static Process managedProcess;
+  internal static bool PausedForExternal {get;private set;}
+  internal static bool IsManaged {get{return !installing&&ManagedProcess()!=null;}}
+  internal static bool OtherInstance(int session,int current,int id,int owned){
+   return session==current&&id!=owned;
+  }
+  internal static string ConflictMessage {get{return Ui.Text("发现独立版 TranslucentTB，内置版已暂停。退出独立版后自动恢复。","External TranslucentTB detected. Integration paused until it exits.");}}
   static readonly int sessionId=Process.GetCurrentProcess().SessionId;
   static readonly object installLock=new object();
   static volatile bool installing;
@@ -90,10 +96,7 @@ namespace DesktopZones {
   static void WriteConfig(string directory,Layout layout){
    string json=BuildSettingsJson(layout);
    string path=Path.Combine(directory,"settings.json");
-   try{
-    string legacyCfg=Path.Combine(directory,"config.cfg");
-    if(File.Exists(legacyCfg))File.Delete(legacyCfg);
-   }catch{}
+   // Leave legacy configuration intact. Only the managed settings file is ours to update.
    if(File.Exists(path)&&File.ReadAllText(path)==json)return;
    // Write in-place so TranslucentTB's ReadDirectoryChangesW (FILE_NOTIFY_CHANGE_LAST_WRITE) hot-reloads immediately
    var bytes=new UTF8Encoding(false).GetBytes(json);
@@ -133,7 +136,7 @@ namespace DesktopZones {
    foreach(var process in Process.GetProcessesByName("TranslucentTB")){
     using(process){
      try{
-      if(process.SessionId==sessionId&&(owned==null||process.Id!=owned.Id))found=true;
+      if(OtherInstance(process.SessionId,sessionId,process.Id,owned==null?-1:owned.Id))found=true;
      }catch(InvalidOperationException){}
     }
    }
@@ -143,14 +146,14 @@ namespace DesktopZones {
   internal static string Sync(Layout layout){
    if(installing)return null;
    if(!layout.TaskbarEnabled){
+    PausedForExternal=false;
     Shutdown();
     return null;
    }
-   if(IsExternalRunning()){
+   PausedForExternal=IsExternalRunning();
+   if(PausedForExternal){
     Shutdown();
-    return Ui.Text(
-     "检测到独立运行的 TranslucentTB。请从它的托盘菜单退出后，再启用桌面分区的任务栏集成。",
-     "TranslucentTB is running separately. Exit it from its own tray menu before enabling DesktopZones integration.");
+    return ConflictMessage;
    }
    var owned=ManagedProcess();
    var executable=owned==null?FindPortable():owned.StartInfo.FileName;
@@ -170,7 +173,7 @@ namespace DesktopZones {
    string exe=FindPortable();
    if(exe==null)return;
    string dir=Path.GetDirectoryName(exe);
-   WriteConfig(dir,layout);
+   if(!IsExternalRunning()&&!File.Exists(Path.Combine(dir,"settings.json")))WriteConfig(dir,layout);
    string cfg=Path.Combine(dir,"settings.json");
    if(File.Exists(cfg))try{Process.Start(new ProcessStartInfo(cfg){UseShellExecute=true});}catch{}
   }

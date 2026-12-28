@@ -16,6 +16,7 @@ namespace DesktopZones {
   Point start;
   Rectangle initial;
   bool resize;
+  readonly Timer dragRender=new Timer{Interval=16};
   float scale=1;
   Rectangle done,add,settings;
   int? guideX, guideY;
@@ -23,6 +24,7 @@ namespace DesktopZones {
   readonly CapsuleWindow.LayeredDibSurface surface=new CapsuleWindow.LayeredDibSurface();
 
   internal Overlay(Controller controller,Screen display){
+   dragRender.Tick+=delegate{dragRender.Stop();if(dragging!=null&&!IsDisposed)Render();};
    app=controller;Display=display;FormBorderStyle=FormBorderStyle.None;ShowInTaskbar=false;StartPosition=FormStartPosition.Manual;Bounds=display.Bounds;Text=Ui.Text("桌面分区背景 · ","DesktopZones background · ")+display.DeviceName;AutoScaleMode=AutoScaleMode.None;
    using(var g=CreateGraphics())scale=Math.Max(1,g.DpiX/96f);
   }
@@ -79,12 +81,6 @@ namespace DesktopZones {
    try{return surface.RenderAndPush(Handle,output,delegate(Graphics g,Rectangle rect){
      g.TranslateTransform(-viewport.X,-viewport.Y);
      g.SmoothingMode=SmoothingMode.AntiAlias;g.TextRenderingHint=System.Drawing.Text.TextRenderingHint.AntiAliasGridFit;
-     bool anyWallpaperFx=false;
-     foreach(var z in app.Layout.Zones){
-      var st=ZoneStyles.Normalize(z.Style);
-      if(!z.Hidden&&(!z.UsesCapsuleWindow(app.Layout.HostedDesktopMode)||Editing)&&(z.BlurStrength>0||st==ZoneStyles.Liquid)){anyWallpaperFx=true;break;}
-     }
-     if(!anyWallpaperFx&&!app.Layout.Zones.Exists(z=>!string.IsNullOrWhiteSpace(z.CustomImage)))Effects.ClearWallpaperCache();
      hitRects.Clear();
      foreach(var z in app.Layout.Zones){
       if(z.ScreenName!=Display.DeviceName)continue;
@@ -127,7 +123,7 @@ namespace DesktopZones {
   }
 
   protected override void Dispose(bool disposing){
-   if(disposing)surface.Dispose();
+   if(disposing){dragRender.Dispose();surface.Dispose();}
    base.Dispose(disposing);
   }
 
@@ -335,16 +331,19 @@ namespace DesktopZones {
    var r=initial;
    if(resize){r.Width=Math.Max((int)(130*scale),r.Width+dx);r.Height=Math.Max((int)(90*scale),r.Height+dy);}
    else{r.X+=dx;r.Y+=dy;}
+   int? oldX=guideX,oldY=guideY;
    r=ApplyGuides(r,dragging);
    if(app.Layout.SnapToGrid&&app.Metrics.GridAvailable&&!guideX.HasValue&&!guideY.HasValue)r=app.Metrics.Snap(r,Display,resize);
-   dragging.FromPixels(r,Display);Render();
+   if(r==dragging.Pixels(Display)&&oldX==guideX&&oldY==guideY)return;
+   dragging.FromPixels(r,Display);
+   if(!dragRender.Enabled)dragRender.Start();
   }
 
   protected override void OnMouseUp(MouseEventArgs e){
    base.OnMouseUp(e);
    if(dragging!=null){
     dragging=null;guideX=null;guideY=null;Capture=false;Cursor=Cursors.Default;
-    app.Save();Render();
+    dragRender.Stop();Render();app.Save();
    }
   }
 
@@ -395,6 +394,7 @@ namespace DesktopZones {
 
    menu.Items.Add(new ToolStripSeparator());
    menu.Items.Add(Ui.Text("删除此分区","Delete Zone"),null,delegate{
+    if(!app.CanReplace(app.Layout.Zones.FindAll(item=>item!=z)))return;
     app.PushUndo();app.Layout.Zones.Remove(z);
     app.SelectSingle(app.Layout.Zones.Count>0?app.Layout.Zones[0]:null);
     app.Save();Render();
