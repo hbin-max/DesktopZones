@@ -7,7 +7,7 @@ using System.Windows.Forms;
 
 namespace DesktopZones {
  internal static class SelfTest {
-  internal static void Run(){var log=new StringBuilder();int passed=0;string root=Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"selftest-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
+  internal static void Run(){var log=new StringBuilder();int passed=0;string root=Path.Combine(Path.GetTempPath(),"dz-selftest-"+Guid.NewGuid().ToString("N"));Directory.CreateDirectory(root);
    Action<bool,string> check=delegate(bool ok,string message){if(!ok)throw new Exception("FAIL: "+message);passed++;log.AppendLine("PASS: "+message);};
    try{
     using(var missing=Ui.CreateFont("DesktopZonesMissing-"+Guid.NewGuid().ToString("N"),20,FontStyle.Bold,GraphicsUnit.Pixel))
@@ -117,6 +117,8 @@ namespace DesktopZones {
     rich.Zones[0].Hidden=true;
     rich.ShowGuides=false;
     rich.DoubleClickOpensSettings=false;
+    rich.DoubleClickDesktopHide=true;
+    rich.DoubleClickDesktopHideMode="zones";
     rich.HotkeyHide=false;
     rich.AutoMonitorProfile=true;
     rich.WindowBackdrop="mica";
@@ -128,7 +130,7 @@ namespace DesktopZones {
     store.Save(rich);
     var richRead=store.Read();
     check(richRead.Zones[0].Style==ZoneStyles.Liquid&&richRead.Zones[0].Subtitle=="每周五整理"&&richRead.Zones[0].BlurStrength==9&&richRead.Zones[0].TitleSize==28&&richRead.Zones[0].HeaderExtra==18&&!richRead.Zones[0].TitleShadow&&!richRead.Zones[0].ShowTitle&&richRead.Zones[0].TitleStyle==ZoneTitleStyles.Bar&&richRead.Zones[0].TitleAlign==ZoneTitleAligns.Right&&richRead.Zones[0].BorderWidth==3&&richRead.Zones[0].BorderAlpha==204&&richRead.Zones[0].SoftShadow&&richRead.Zones[0].Locked&&richRead.Zones[0].Hidden,"all new Route 1 & Scheme B zone properties persist accurately");
-    check(!richRead.ShowGuides&&!richRead.DoubleClickOpensSettings&&!richRead.HotkeyHide&&richRead.AutoMonitorProfile&&richRead.WindowBackdrop=="mica"&&richRead.TaskbarEnabled&&richRead.TaskbarMode=="acrylic"&&!richRead.TaskbarHideLine&&!richRead.TaskbarMaximizedNormal&&richRead.Profiles.Count==1&&richRead.Profiles[0].Name=="日常办公","profiles, window backdrop, taskbar settings, and layout settings persist accurately");
+    check(!richRead.ShowGuides&&!richRead.DoubleClickOpensSettings&&richRead.DoubleClickDesktopHide&&richRead.DoubleClickDesktopHideMode=="zones"&&!richRead.HotkeyHide&&richRead.AutoMonitorProfile&&richRead.WindowBackdrop=="mica"&&richRead.TaskbarEnabled&&richRead.TaskbarMode=="acrylic"&&!richRead.TaskbarHideLine&&!richRead.TaskbarMaximizedNormal&&richRead.Profiles.Count==1&&richRead.Profiles[0].Name=="日常办公","profiles, window backdrop, taskbar settings, and layout settings persist accurately");
 
     string tbJson=TaskbarManager.BuildSettingsJson("acrylic",true,true);
     check(tbJson.Contains("\"accent\": \"acrylic\"")&&tbJson.Contains("\"show_line\": false")&&tbJson.Contains("\"maximized_window_appearance\""),"TaskbarManager generates valid TranslucentTB settings JSON");
@@ -358,7 +360,15 @@ namespace DesktopZones {
       swAnim.Restart();
       while(cw.IsAnimating&&swAnim.ElapsedMilliseconds<1200){Application.DoEvents();System.Threading.Thread.Sleep(5);}
       check(!cw.IsAnimating&&cw.IsExpanded,"mid-animation reversal settles cleanly in expanded state");
+      // Simulate the final MouseUp after a successful item open has already
+      // started auto-collapse. Do not launch a shell app in unattended tests.
+      var mouseFlags=System.Reflection.BindingFlags.Instance|System.Reflection.BindingFlags.NonPublic;
+      var down=typeof(CapsuleWindow).GetMethod("OnMouseDown",mouseFlags);
+      var up=typeof(CapsuleWindow).GetMethod("OnMouseUp",mouseFlags);
+      down.Invoke(cw,new object[]{new MouseEventArgs(MouseButtons.Left,2,10,10,0)});
       cw.Collapse();
+      up.Invoke(cw,new object[]{new MouseEventArgs(MouseButtons.Left,1,10,10,0)});
+      check(animZ.Collapsed,"double-click release does not reopen the auto-collapsing capsule");
       check(animZ.Collapsed&&cw.IsAnimating,"capsule collapse starts smooth EaseInOut transition");
       swAnim.Restart();
       int midCollapseSamples=0;
@@ -373,6 +383,9 @@ namespace DesktopZones {
       }
       check(midCollapseSamples>=2,"capsule collapse smoothly shrinks through intermediate frames ("+midCollapseSamples+" mid samples)");
       check(!cw.IsAnimating&&!cw.IsExpanded&&cw.CurrentScreenBounds==cw.AnchorCollapsedBounds,"capsule collapse completes cleanly at collapsed bounds");
+      var click=new MouseEventArgs(MouseButtons.Left,1,10,10,0);
+      down.Invoke(cw,new object[]{click});up.Invoke(cw,new object[]{click});
+      check(cw.IsExpanded,"a fresh click on the collapsed capsule still expands it");
      }
     }
 
@@ -500,10 +513,17 @@ namespace DesktopZones {
        var dict=hitWin.GetValue(mgr) as System.Collections.Generic.Dictionary<string,CapsuleWindow>;
        var cwPin=dict[zc.Id];
        cwPin.SetPinnedOpen(true);
+       var originalHandle=cwPin.Handle;
+       var wf=typeof(CapsuleWindow).GetField("watcher",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance);
+       var watcher=wf.GetValue(cwPin);
+       mgr.Rebuild(true);
+       check(cwPin==dict[zc.Id]&&cwPin.Handle==originalHandle&&cwPin.PinnedOpen&&watcher==wf.GetValue(cwPin),"capsule rebuild retains window, pin state and folder watcher");
        mgr.RenderAll();
        cwPin.SetPinnedOpen(false);
        check(mgr.IsOutsideClickWatcherRunning,"Unpinning restarts outsideClickWatcher even after RenderAll while pinned");
        mgr.ToggleZoneCollapse(zc);
+       mgr.RenderAll();
+       check(cwPin.IsAnimating,"UI refresh keeps the in-flight collapse animation running");
        swP.Restart();
        while(cwPin.IsAnimating&&swP.ElapsedMilliseconds<800){Application.DoEvents();System.Threading.Thread.Sleep(10);}
        check(zc.Collapsed&&!cwPin.IsExpanded,"Capsule collapses cleanly back to pill after Pin->Unpin cycle");
@@ -532,8 +552,66 @@ namespace DesktopZones {
        check(mini.SelectAt(capPt,true)&&miniCtrl.ActiveTargets().Count==2&&miniCtrl.IsSelected(miniLay.Zones[0])&&fired==2,"Moved collapsed capsule hit-testing supports multi-select");
       }
      }
+
+     // Double-click blank desktop detection, normalization, shell class check, and zone hide/restore toggle
+     var dblLay=Layout.Default();
+     dblLay.DoubleClickDesktopHide=true;
+     dblLay.DoubleClickDesktopHideMode="invalid_mode";
+     dblLay.Normalize(false);
+     check(dblLay.DoubleClickDesktopHide&&dblLay.DoubleClickDesktopHideMode=="pure","Invalid DoubleClickDesktopHideMode normalizes safely to pure");
+
+     var det=new Controller.BlankDesktopClickDetector();
+     var dblSz=new Size(6,6);
+     bool df1=det.FeedLeftButton(0x0201,new Point(500,500),1000,500,dblSz);
+     bool df2=det.FeedLeftButton(0x0202,new Point(501,500),1050,500,dblSz);
+     bool df3=det.FeedLeftButton(0x0201,new Point(502,501),1220,500,dblSz);
+     bool df4=det.FeedLeftButton(0x0202,new Point(502,501),1260,500,dblSz);
+     check(!df1&&!df2&&!df3&&df4,"BlankDesktopClickDetector triggers cleanly on valid double-click sequence");
+
+     // Rapid 3rd click after firing does not immediately re-trigger without completing a new pair
+     bool df5=det.FeedLeftButton(0x0201,new Point(502,501),1350,500,dblSz);
+     bool df6=det.FeedLeftButton(0x0202,new Point(502,501),1380,500,dblSz);
+     check(!df5&&!df6,"BlankDesktopClickDetector resets cleanly after double-click trigger");
+
+     // Marquee drag and slow timeout do not trigger
+     det.Reset();
+     det.FeedLeftButton(0x0201,new Point(100,100),2000,500,dblSz);
+     det.FeedLeftButton(0x0202,new Point(100,100),2030,500,dblSz);
+     det.FeedLeftButton(0x0201,new Point(100,100),2150,500,dblSz);
+     bool dragTrig=det.FeedLeftButton(0x0202,new Point(160,100),2200,500,dblSz);
+     det.Reset();
+     det.FeedLeftButton(0x0201,new Point(100,100),3000,500,dblSz);
+     det.FeedLeftButton(0x0202,new Point(100,100),3030,500,dblSz);
+     det.FeedLeftButton(0x0201,new Point(100,100),3900,500,dblSz);
+     bool slowTrig=det.FeedLeftButton(0x0202,new Point(100,100),3940,500,dblSz);
+     check(!dragTrig&&!slowTrig,"BlankDesktopClickDetector rejects drags and slow timeouts");
+
+     check(Native.IsDesktopShellClass("SysListView32")&&Native.IsDesktopShellClass("SHELLDLL_DefView")&&Native.IsDesktopShellClass("WorkerW")&&Native.IsDesktopShellClass("Progman")&&!Native.IsDesktopShellClass("Shell_TrayWnd")&&!Native.IsDesktopShellClass("Chrome_WidgetWin_1"),"IsDesktopShellClass identifies Explorer desktop surfaces while rejecting taskbars and apps");
+
+     dblLay.DoubleClickDesktopHideMode="zones";
+     using(var hideCtrl=new Controller(dblLay)){
+      check(!hideCtrl.Hidden,"Controller starts visible before blank double-click");
+      hideCtrl.ExecuteBlankDesktopHideToggle();
+      check(hideCtrl.Hidden&&!hideCtrl.PureWallpaperActive,"Blank double-click in zones mode hides zones without triggering PureWallpaper");
+      hideCtrl.ExecuteBlankDesktopHideToggle();
+      check(!hideCtrl.Hidden,"Second blank double-click restores zones cleanly");
+     }
+
+     // UI Page 3 Desktop Interaction controls bind and disable action mode when switch is off
+     using(var edCtrl=new Controller(dblLay))
+     using(var edUi=new Editor(edCtrl)){
+      var swF=typeof(Editor).GetField("dblBlankHideSwitch",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance);
+      var segF=typeof(Editor).GetField("dblBlankHideModeSeg",System.Reflection.BindingFlags.NonPublic|System.Reflection.BindingFlags.Instance);
+      var swCtrl=swF.GetValue(edUi) as IosSwitch;
+      var segCtrl=segF.GetValue(edUi) as IosSegment;
+      check(swCtrl!=null&&segCtrl!=null&&swCtrl.Checked&&segCtrl.SelectedValue=="zones"&&segCtrl.Enabled,"Desktop Interaction UI binds DoubleClickDesktopHide and mode segment");
+      swCtrl.Checked=false;
+      check(!edCtrl.Layout.DoubleClickDesktopHide&&!segCtrl.Enabled,"Disabling blank double-click hide disables action mode segment");
+     }
     }
 
+    OrganizationTests.Run(root,check);
+    UpgradeTests.Run(root,check);
     log.AppendLine("TOTAL "+passed+" PASS; 0 FAIL");
    }catch(Exception e){log.AppendLine(e.ToString());Environment.ExitCode=1;}
    File.WriteAllText(Path.Combine(AppDomain.CurrentDomain.BaseDirectory,"selftest-result.txt"),log.ToString(),Encoding.UTF8);

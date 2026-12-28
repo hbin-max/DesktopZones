@@ -47,13 +47,18 @@ namespace DesktopZones {
   internal IconLedgerStore(string path){FileName=path;}
 
   internal IconLedgerDocument Read(){
-   if(!File.Exists(FileName))return new IconLedgerDocument();
+   Warning=null;
+   if(!File.Exists(FileName)){
+    if(!File.Exists(FileName+".bak"))return new IconLedgerDocument();
+    Warning=Ui.Text("归档账本缺失，备份仅供核对。","Archive ledger missing. Backup available for review only.");
+    try{return ReadFile(FileName+".bak");}catch{return new IconLedgerDocument();}
+   }
    try{return ReadFile(FileName);}
    catch(Exception e){
     if(File.Exists(FileName+".bak")){
      try{
       var doc=ReadFile(FileName+".bak");
-      Warning=Ui.Text("图标账本读取失败，已恢复备份。","Icon ledger could not be read; backup restored.");
+      Warning=Ui.Text("图标账本读取失败，正在只读查看备份。","Icon ledger could not be read; viewing a read-only backup.");
       return doc;
      }catch{}
     }
@@ -73,6 +78,7 @@ namespace DesktopZones {
   }
 
   internal void Save(IconLedgerDocument doc){
+   if(Warning!=null)throw new IOException(Warning);
    if(doc==null)doc=new IconLedgerDocument();
    if(doc.Entries==null)doc.Entries=new List<IconLedgerEntry>();
    doc.Version=1;
@@ -100,7 +106,10 @@ namespace DesktopZones {
 
   internal static string DefaultPortalFolderForZone(Zone z){
    string docs=Environment.GetFolderPath(Environment.SpecialFolder.MyDocuments);
-   if(string.IsNullOrWhiteSpace(docs))docs=AppDomain.CurrentDomain.BaseDirectory;
+   return DefaultFolder(docs,z);
+  }
+  internal static string DefaultFolder(string docs,Zone z){
+   if(string.IsNullOrWhiteSpace(docs)||!Directory.Exists(docs))return "";
    return Path.Combine(docs,"DesktopZones",SanitizeFolderName(z!=null?z.Name:"Zone"));
   }
 
@@ -152,13 +161,16 @@ namespace DesktopZones {
   internal int ArchiveItemsIntoFolder(Zone zone,IEnumerable<ShellItemInfo> items,string targetFolder,IntPtr ownerHwnd,out int skippedCount,out string error){
    skippedCount=0;error=null;
    if(zone==null){error="Missing zone";return 0;}
+   if(!ArchiveSafety.AllowDestination(targetFolder,out error))return 0;
    try{if(!Directory.Exists(targetFolder))Directory.CreateDirectory(targetFolder);}
    catch(Exception ex){error=ex.Message;return 0;}
 
    var doc=Read();
+   if(Warning!=null){error=Warning;return 0;}
    int moved=0;
    string now=DateTime.UtcNow.ToString("o");
-   var reserved=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+   // Never reuse a temporarily missing archive path for a different file.
+   var reserved=new HashSet<string>(doc.Entries.Where(x=>x!=null&&x.WasMoved&&!String.IsNullOrWhiteSpace(x.CurrentPath)).Select(x=>x.CurrentPath),StringComparer.OrdinalIgnoreCase);
    var pairs=new List<DesktopShellCatalog.ShellMovePair>();
 
    foreach(var it in items){
@@ -167,6 +179,11 @@ namespace DesktopZones {
      skippedCount++;continue;
     }
     string source=Path.GetFullPath(it.FilePath);
+    if(ArchiveSafety.ProtectedPath(source)||ArchiveSafety.Overlaps(StartupGuard.Root,source)||doc.Entries.Any(e=>e!=null&&e.WasMoved&&ArchiveSafety.Overlaps(e.CurrentPath,source))){
+     skippedCount++;
+     error=Ui.Text("此项目已归档或属于程序目录，请先核对文件安全中心。","Item already archived or in an application directory. Check File safety.");
+     continue;
+    }
     if(string.Equals(Path.GetDirectoryName(source),Path.GetFullPath(targetFolder).TrimEnd('\\'),StringComparison.OrdinalIgnoreCase)){skippedCount++;continue;}
     string dest=ResolveUniqueTargetPath(targetFolder,Path.GetFileName(source),reserved);
     var entry=new IconLedgerEntry{
@@ -192,8 +209,10 @@ namespace DesktopZones {
 
    if(pairs.Count==0)return 0;
    // Persist candidate ledger BEFORE touching physical files so recovery metadata is guaranteed on disk.
-   Save(doc);
-   DesktopShellCatalog.MoveItemsWithShellFallback(pairs,ownerHwnd,out error);
+   try{Save(doc);}catch(Exception ex){error=ex.Message;return 0;}
+   string moveFailure;
+   DesktopShellCatalog.MoveItemsWithShellFallback(pairs,ownerHwnd,out moveFailure);
+   if(moveFailure!=null)error=moveFailure;
 
    foreach(var p in pairs){
     var entry=(IconLedgerEntry)p.Tag;
@@ -225,22 +244,15 @@ namespace DesktopZones {
    error=null;
    pendingPositions=new List<IconRestoreTarget>();
    var doc=Read();
-   var targets=doc.Entries.Where(e=>e!=null&&e.WasMoved&&e.ZoneId==zoneId&&
+   if(Warning!=null){error=Warning;return 0;}
+   var targets=doc.Entries.Where(e=>e!=null&&e.WasMoved&&(zoneId==null||e.ZoneId==zoneId)&&
     (onlyPath==null||string.Equals(e.CurrentPath,onlyPath,StringComparison.OrdinalIgnoreCase))).ToList();
    var reserved=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
    var pairs=new List<DesktopShellCatalog.ShellMovePair>();
-   bool removedMissing=false;
-
+   var conflicts=ArchiveSafety.Conflicts(doc);
    foreach(var e in targets){
-    if(string.IsNullOrWhiteSpace(e.CurrentPath)||string.IsNullOrWhiteSpace(e.OriginalPath))continue;
-    if(!File.Exists(e.CurrentPath)&&!Directory.Exists(e.CurrentPath)){
-     doc.Entries.Remove(e);removedMissing=true;continue;
-    }
-    if(e.PendingMove&&(File.Exists(e.OriginalPath)||Directory.Exists(e.OriginalPath))){
-     if(error==null)error=Ui.Text("上次移动未完成，原始目录和归档目录都有此项目。请核对两个位置的内容后再处理。",
-      "A previous move was interrupted, and the item exists at both locations. Check both copies before continuing.");
-     continue;
-    }
+    string issue=ArchiveSafety.RestoreProblem(e,doc,conflicts);
+    if(issue!=null){if(error==null)error=issue;continue;}
     string origDir=Path.GetDirectoryName(e.OriginalPath);
     if(string.IsNullOrEmpty(origDir))continue;
     string dest=ResolveUniqueTargetPath(origDir,Path.GetFileName(e.OriginalPath),reserved);
@@ -275,7 +287,7 @@ namespace DesktopZones {
     }
    }
 
-   if(restored>0||removedMissing){
+   if(restored>0){
     try{Save(doc);}catch(Exception ex){if(error==null)error=ex.Message;}
    }
    if(pendingPositions.Count>0){

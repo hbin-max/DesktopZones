@@ -17,42 +17,56 @@ namespace DesktopZones {
   }
 
   internal int ActiveCount {get{return windows.Count;}}
+  internal bool IsAnimating {get{return windows.Values.Any(w=>!w.IsDisposed&&w.IsAnimating);}}
   internal bool IsOutsideClickWatcherRunning {get{return outsideClickTimer.Enabled;}}
+  internal bool ContainsScreenPoint(System.Drawing.Point pt){
+   foreach(var w in windows.Values){
+    if(w!=null&&!w.IsDisposed&&w.Visible&&w.CurrentScreenBounds.Contains(pt))return true;
+   }
+   return false;
+  }
 
   internal void Rebuild(bool visible){
-   DisposeAll();
-   if(!visible||app.Layout==null)return;
-   var countPerScreen=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+   if(!visible||app.Layout==null){SetVisible(false);return;}
+   var keep=new HashSet<string>();
+   var counts=new Dictionary<string,int>(StringComparer.OrdinalIgnoreCase);
+   var screens=Screen.AllScreens;
    foreach(var z in app.Layout.Zones){
-    if(z==null||z.Hidden||!z.UsesCapsuleWindow(app.Layout.HostedDesktopMode))continue;
-    int cur=0;
-    countPerScreen.TryGetValue(z.ScreenName??"",out cur);
-    if(cur>=MaxCapsulesPerScreen)continue;
-    countPerScreen[z.ScreenName??""]=cur+1;
-
-    var scr=Screen.AllScreens.FirstOrDefault(s=>s.DeviceName==z.ScreenName)??Screen.PrimaryScreen;
-    var win=new CapsuleWindow(app,z,scr);
-    windows[z.Id]=win;
-    var ensureHandle=win.Handle;
-    win.RenderSurface();
-    win.Show();
-    if(z.Collapsed)win.PinZOrder();
-    else win.BringExpandedTop();
+    if(z==null||z.Hidden||!z.UsesCapsuleWindow(app.Layout.HostedDesktopMode)||keep.Contains(z.Id))continue;
+    var screen=screens.FirstOrDefault(s=>s.DeviceName==z.ScreenName)??Screen.PrimaryScreen;
+    int count;counts.TryGetValue(screen.DeviceName,out count);
+    if(count>=MaxCapsulesPerScreen)continue;
+    counts[screen.DeviceName]=count+1;
+    keep.Add(z.Id);
+    CapsuleWindow previous;
+    windows.TryGetValue(z.Id,out previous);
+    if(previous!=null&&!previous.IsDisposed&&previous.Zone==z&&previous.Display.DeviceName==screen.DeviceName){
+     previous.Display=screen;
+     previous.SyncFromZone();
+     if(!previous.Visible){
+      previous.Show();
+      if(z.Collapsed)previous.PinZOrder();else previous.BringExpandedTop();
+     }
+     continue;
+    }
+    // Prepare the replacement before removing the previous visual.
+    var next=new CapsuleWindow(app,z,screen);
+    try{
+     var handle=next.Handle;
+     next.RenderSurface();next.Show();
+     if(z.Collapsed)next.PinZOrder();else next.BringExpandedTop();
+    }catch{next.Dispose();throw;}
+    windows[z.Id]=next;
+    if(previous!=null)previous.Dispose();
+   }
+   foreach(string id in windows.Keys.Where(key=>!keep.Contains(key)).ToArray()){
+    windows[id].Dispose();windows.Remove(id);
    }
    SyncOutsideClickWatcher();
   }
 
   internal void RenderAll(){
-   if(app.Layout==null)return;
-   var desiredIds=new HashSet<string>(app.Layout.Zones.Where(z=>z!=null&&!z.Hidden&&z.UsesCapsuleWindow(app.Layout.HostedDesktopMode)).Select(z=>z.Id));
-   if(desiredIds.Count!=windows.Count||desiredIds.Any(id=>!windows.ContainsKey(id))){
-    Rebuild(!app.Hidden&&!app.PureWallpaperActive);
-    return;
-   }
-   foreach(var win in windows.Values){
-    if(!win.IsDisposed)win.SyncFromZone();
-   }
-   SyncOutsideClickWatcher();
+   if(!app.Hidden&&!app.PureWallpaperActive)Rebuild(true);
   }
 
   internal void SetVisible(bool visible){

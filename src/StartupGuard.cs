@@ -31,7 +31,7 @@ namespace DesktopZones {
    // Once a fallback exists, continue using it if the installation later becomes writable.
    if(!Directory.Exists(fallback)&&TryWritableDirectory(portable))return portable;
    Directory.CreateDirectory(fallback);
-   foreach(string name in new[]{"layout.json","layout.json.bak","icon-ledger.json","icon-ledger.json.bak","language.txt","startup-preference.txt"}){
+   foreach(string name in new[]{"layout.json","layout.json.bak","icon-ledger.json","icon-ledger.json.bak","language.txt","startup-preference.txt","notes.json","notes.json.bak","inbox.json"}){
     string source=Path.Combine(portable,name),target=Path.Combine(fallback,name);
     try{if(File.Exists(source)&&!File.Exists(target))File.Copy(source,target,false);}
     catch(IOException){}catch(UnauthorizedAccessException){}
@@ -70,9 +70,11 @@ namespace DesktopZones {
     }
    }catch(ArgumentException){return null;}catch(InvalidOperationException){return null;}catch(System.ComponentModel.Win32Exception){return null;}
   }
-  internal static void HideShellForPureWallpaper(){
+  internal static void HideShellForPureWallpaper(bool includeTaskbars=true){
    var windows=new Dictionary<IntPtr,string>();
-   foreach(var handle in ShellWindows()){
+   var desktop=Native.FindDesktopListView();
+   if(!includeTaskbars&&(desktop==IntPtr.Zero||Native.Class(desktop)!="SysListView32"))throw new InvalidOperationException(Ui.Text("桌面尚未就绪","Desktop unavailable"));
+   foreach(var handle in includeTaskbars?ShellWindows():new List<IntPtr>{desktop}){
     if(!Native.IsWindowVisible(handle))continue;
     var identity=WindowIdentity(handle);
     if(identity!=null)windows[handle]=identity;

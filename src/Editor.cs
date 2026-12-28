@@ -60,7 +60,7 @@ namespace DesktopZones {
   }
  }
 
- // Child-clipping container panel: guarantees Win32 never paints parent BackColor over child controls
+ // Clip parent painting to the space outside child windows.
  internal class ClipPanel:Panel {
   protected override CreateParams CreateParams {
    get{
@@ -71,19 +71,108 @@ namespace DesktopZones {
   }
  }
 
- // Rock-solid child-clipping container viewport (zero white-screen child overpaint!)
+ // Only move content inside the viewport, leaving the scroll rail fixed.
  internal class SmoothScrollPanel:ClipPanel {
+  // During a scroll burst present a single clipped image of the live controls.
+  // The real controls track the same offset underneath for focus and hit testing.
+  sealed class ScrollLayer:Control {
+   Bitmap image;
+   Graphics canvas;
+   IntPtr source;
+   bool failed;
+   int offset;
+   internal ScrollLayer(){
+    Visible=false;Dock=DockStyle.Fill;TabStop=false;
+    SetStyle(ControlStyles.Opaque|ControlStyles.UserPaint|ControlStyles.AllPaintingInWmPaint,true);
+   }
+   internal bool Present(Control content,int y){
+    if(failed)return false;
+    if(image!=null&&image.Size!=content.Size)ClearFrame();
+    if(image==null){
+     // Bound transient memory. Very large pages can use native scrolling.
+     if(content.Width<=0||content.Height<=0||(long)content.Width*content.Height>8000000)return false;
+     try{
+      image=new Bitmap(content.Width,content.Height,System.Drawing.Imaging.PixelFormat.Format32bppRgb);
+      canvas=Graphics.FromImage(image);
+      source=canvas.GetHdc();
+      // WM_PRINT paints even the clipped children. Keep the compatible DC
+      // only for this gesture so each frame is one viewport-sized blit.
+      Native.SendMessage(content.Handle,0x0317,source,new IntPtr(0x1e));
+     }catch(ArgumentException){return Fallback();}
+     catch(OutOfMemoryException){return Fallback();}
+     catch(ExternalException){return Fallback();}
+    }
+    offset=y;
+    if(!Visible)Show();
+    // Finish moving the underlying HWND before presenting the completed frame.
+    const uint moveOnly=0x1|0x4|0x8|0x10|0x100; // NOSIZE | NOZORDER | NOREDRAW | NOACTIVATE | NOCOPYBITS
+    if(!Native.SetWindowPos(content.Handle,IntPtr.Zero,content.Left,-y,0,0,moveOnly))return Fallback();
+    // Let WM_PAINT coalesce successive wheel messages before a single BitBlt.
+    Invalidate();
+    if(failed)return Fallback();
+    return true;
+   }
+   bool Fallback(){ClearFrame();failed=true;return false;}
+   internal void ClearFrame(){
+    failed=false;
+    if(image==null)return;
+    Hide();FreeImage();
+   }
+   void FreeImage(){
+    if(source!=IntPtr.Zero){canvas.ReleaseHdc(source);source=IntPtr.Zero;}
+    if(canvas!=null){canvas.Dispose();canvas=null;}
+    if(image!=null){image.Dispose();image=null;}
+   }
+   protected override void OnPaint(PaintEventArgs e){
+    if(source==IntPtr.Zero)return;
+    var dc=e.Graphics.GetHdc();
+    try{failed=!Native.BitBlt(dc,0,0,Width,Height,source,0,offset,0xCC0020);}
+    finally{e.Graphics.ReleaseHdc(dc);}
+   }
+   protected override void WndProc(ref Message m){
+    if(m.Msg==0x84){m.Result=new IntPtr(-1);return;}
+    base.WndProc(ref m);
+   }
+   protected override void Dispose(bool disposing){
+    if(disposing)FreeImage();
+    base.Dispose(disposing);
+   }
+  }
+  readonly ScrollLayer layer=new ScrollLayer();
+  internal void ReleaseFrame(){
+   if(layer.Visible&&Content.Visible&&!Content.IsDisposed&&Content.IsHandleCreated){
+    // The snapshot moved the children with SWP_NOREDRAW. Repaint only the
+    // newly visible strip of real controls before handing off the frame.
+    Content.Invalidate(new Rectangle(0,scrollY,ViewportWidth,ViewportHeight),true);
+   }
+   layer.ClearFrame();
+  }
   internal readonly ClipPanel Viewport;
   internal readonly ClipPanel Content;
   readonly SlimScrollRail rail;
   int scrollY;
+  readonly Timer wheelTimer=new Timer{Interval=15};
+  double targetY;
+  long wheelTime;
 
   internal SmoothScrollPanel(){
+   DoubleBuffered=true;
+   wheelTimer.Tick+=delegate{
+    long now=Stopwatch.GetTimestamp();
+    double elapsed=(now-wheelTime)/(double)Stopwatch.Frequency;
+    wheelTime=now;
+    double remaining=targetY-scrollY;
+    int next=(int)Math.Round(targetY-remaining*Math.Exp(-elapsed*26));
+    if(next==scrollY||Math.Abs(next-targetY)<1.5){next=(int)Math.Round(targetY);wheelTimer.Stop();}
+    MoveContent(next);
+   };
    BackColor=IosTheme.CanvasBg;
    Viewport=new ClipPanel{Dock=DockStyle.Fill,BackColor=IosTheme.CanvasBg};
    Content=new ClipPanel{BackColor=IosTheme.CanvasBg,Location=new Point(0,0)};
    rail=new SlimScrollRail(this){Dock=DockStyle.Right};
    Viewport.Controls.Add(Content);
+   Viewport.Controls.Add(layer);
+   layer.BringToFront();
    Controls.Add(Viewport);
    Controls.Add(rail);
    Resize+=delegate{ClampScroll();rail.Invalidate();};
@@ -94,29 +183,47 @@ namespace DesktopZones {
 
   internal int ScrollY {
    get{return scrollY;}
-   set{
+   set{wheelTimer.Stop();MoveContent(value);targetY=scrollY;}
+  }
+  void MoveContent(int value){
     int max=MaxScroll;
     int next=Math.Max(0,Math.Min(max,value));
     if(next==scrollY)return;
     scrollY=next;
-    Content.Top=-scrollY;
+    var editor=Visible&&IsHandleCreated?FindForm() as Editor:null;
+    if(editor==null||!editor.BeginScrollFrame()||!layer.Present(Content,next))
+     Content.Top=-next;
     rail.Invalidate();
-   }
   }
 
   internal int MaxScroll {get{return Math.Max(0,Content.Height-ViewportHeight);}}
 
   internal void ClampScroll(){
+   ReleaseFrame();
    int max=MaxScroll;
+   targetY=Math.Min(max,targetY);
    if(scrollY>max)scrollY=max;
    if(scrollY<0)scrollY=0;
    Content.Top=-scrollY;
    rail.Invalidate();
   }
 
+  internal void StopScrolling(){
+   wheelTimer.Stop();
+   targetY=scrollY;
+  }
   internal void HandleWheel(int delta){
-   if(MaxScroll<=0)return;
-   ScrollY=scrollY-(delta>0?IosTheme.S(58):-IosTheme.S(58));
+   if(MaxScroll<=0||delta==0)return;
+   if(!wheelTimer.Enabled){targetY=scrollY;wheelTime=Stopwatch.GetTimestamp();}
+   else if((targetY-scrollY)*delta>0)targetY=scrollY; // cancel inertia when changing direction
+   targetY=Math.Max(0,Math.Min(MaxScroll,targetY-IosTheme.S(58)*(delta/120.0)));
+   if(!SystemInformation.IsMenuAnimationEnabled||SystemInformation.TerminalServerSession||Math.Abs(delta)<120)
+    ScrollY=(int)Math.Round(targetY);
+   else wheelTimer.Start();
+  }
+  protected override void Dispose(bool disposing){
+   if(disposing)wheelTimer.Dispose();
+   base.Dispose(disposing);
   }
  }
 
@@ -370,12 +477,12 @@ namespace DesktopZones {
    }
    dragging.X=(r.X-canvas.X)/(double)canvas.Width;dragging.Y=(r.Y-canvas.Y)/(double)canvas.Height;
    dragging.W=r.Width/(double)canvas.Width;dragging.H=r.Height/(double)canvas.Height;
-   dragging.Normalize();app.Render();Invalidate();if(onGeometryChanged!=null)onGeometryChanged();
+   dragging.Normalize();app.ScheduleRender();Invalidate();
   }
 
   protected override void OnMouseUp(MouseEventArgs e){
    base.OnMouseUp(e);
-   if(dragging!=null){dragging=null;guideX=null;guideY=null;Capture=false;Cursor=Cursors.Default;app.Save();Invalidate();if(onGeometryChanged!=null)onGeometryChanged();}
+   if(dragging!=null){dragging=null;guideX=null;guideY=null;Capture=false;Cursor=Cursors.Default;app.FlushRender();app.Save();Invalidate();if(onGeometryChanged!=null)onGeometryChanged();}
   }
  }
 
@@ -440,6 +547,10 @@ namespace DesktopZones {
   bool loading, wpSampled, undoPushedForDrag, wheelHooked;
   int activePage=0, lastClickedZoneIndex=-1;
   readonly System.Windows.Forms.Timer dpiRelayoutTimer=new System.Windows.Forms.Timer{Interval=1000};
+  readonly Timer scrollSettled=new Timer{Interval=300};
+  readonly Timer resizeSettled=new Timer{Interval=215};
+  internal bool InMotion {get{return scrolling||interactiveResize;}}
+  bool scrolling,interactiveResize,layoutDeferred;
 
   Panel sidebar, mainPane, topDragBar;
   SidebarSearchBox searchBox;
@@ -526,9 +637,12 @@ namespace DesktopZones {
   Panel profileListHost, tplGridHost;
   readonly List<SelectableOptionCard> tplCards=new List<SelectableOptionCard>();
   IosSwitch autoMonitorSwitch;
+  IosSegment schedule;
+  IosButton inboxButton;
 
   // Page 3: Desktop Interaction
-  IosSwitch snapSwitch, guidesSwitch, dblClickSwitch;
+  IosSwitch snapSwitch, guidesSwitch, dblClickSwitch, dblBlankHideSwitch;
+  IosSegment dblBlankHideModeSeg;
 
   // Page 4: Global Shortcuts (6 customizable actions)
   readonly List<Action> hotkeySyncActions=new List<Action>();
@@ -539,22 +653,43 @@ namespace DesktopZones {
   IosSwitch startupSwitch, trimOnCloseSwitch;
   Label memMetricLabel;
   Control maxBtn;
-  bool isMaximized, isFullScreen;
+  bool isFullScreen,restoreMaximized;
+  bool isMaximized {get{return WindowState==FormWindowState.Maximized;}}
+  bool? rounded;
   Rectangle restoreBounds;
-  int activeResizeEdge;
-  Point resizeStartMouse;
-  Rectangle resizeStartBounds;
+  [StructLayout(LayoutKind.Sequential)]
+  struct WindowLimits {public Native.POINT reserved,maxSize,maxPosition,minTrack,maxTrack;}
+
+  // Leave managed sizing borderless. AdjustWindowRect would otherwise add a
+  // second caption and frame to the saved bounds after every restore.
+  void EnableNativeFrame(){
+   int style=Native.GetWindowLong(Handle,-16);
+   if((style&0x00CF0000)==0x00CF0000)return;
+   Native.SetWindowLong(Handle,-16,style|0x00CF0000);
+   Native.SetWindowPos(Handle,IntPtr.Zero,0,0,0,0,0x37);
+  }
 
   internal int ActivePageIndex {get{return activePage;}}
 
+  // Publish parent and child HWNDs as a single frame during native restore.
+  // DoubleBuffered alone only covers the form's own client area.
+  internal const int CompositedStyle=0x02000000;
+  protected override CreateParams CreateParams {
+   get{
+    var p=base.CreateParams;
+    p.ExStyle|=CompositedStyle; // WS_EX_COMPOSITED
+    return p;
+   }
+  }
+
   internal Editor(Controller controller){
    app=controller;
-   using(var g=CreateGraphics())IosTheme.DpiScale=Math.Max(1f,g.DpiX/96f);
-
-   Text=Ui.Text("DesktopZones · 设置","DesktopZones · Settings");
    FormBorderStyle=FormBorderStyle.None;
+   DoubleBuffered=true;
+   Text=Ui.Text("DesktopZones · 设置","DesktopZones · Settings");
    StartPosition=FormStartPosition.CenterScreen;
    AutoScaleMode=AutoScaleMode.None;
+   using(var g=CreateGraphics())IosTheme.DpiScale=Math.Max(1f,g.DpiX/96f);
 
    var work=Screen.PrimaryScreen.WorkingArea;
    MinimumSize=MinimumForWorkArea(work,IosTheme.DpiScale);
@@ -573,6 +708,8 @@ namespace DesktopZones {
    BuildPage3Interaction();
    BuildPage4Shortcuts();
    BuildPage5General();
+   scrollSettled.Tick+=delegate{EndScrollFrame();};
+   resizeSettled.Tick+=delegate{CommitResize();};
 
    dpiRelayoutTimer.Tick+=delegate{
     dpiRelayoutTimer.Stop();
@@ -611,7 +748,8 @@ namespace DesktopZones {
 
   protected override void OnHandleCreated(EventArgs e){
    base.OnHandleCreated(e);
-   Native.ApplyRoundedWindow(Handle);
+   rounded=null;
+   SyncWindowChromeState();
    ApplyWindowBackdropTheme();
    if(!wheelHooked){Application.AddMessageFilter(this);wheelHooked=true;}
   }
@@ -622,24 +760,60 @@ namespace DesktopZones {
    if(mode=="acrylic")Opacity=0.91;
    else if(mode=="mica")Opacity=0.96;
    else Opacity=1.0;
+   if(IsHandleCreated)EnableNativeFrame();
   }
 
   protected override void OnShown(EventArgs e){
    base.OnShown(e);
    if(Screen.AllScreens.Any(s=>s.Bounds.IntersectsWith(Bounds)))FitSettingsWindow();
-   LayoutPageStack(activePage);
+  }
+
+  protected override void OnVisibleChanged(EventArgs e){
+   if(!Visible&&!Disposing&&scrollers[activePage]!=null){FinishMotion();EndResizeGesture();}
+   base.OnVisibleChanged(e);
+   if(!Visible||!IsHandleCreated)return;
+   EnableNativeFrame();
    PerformLayout();
-   Invalidate(true);
-   BeginInvoke((Action)delegate{
-    if(IsDisposed)return;
-    LayoutPageStack(activePage);
-    Invalidate(true);
-   });
+   LayoutPageStack(activePage);
+  }
+
+  internal bool BeginScrollFrame(){
+   if(!IsHandleCreated||interactiveResize||WindowState==FormWindowState.Minimized)return false;
+   scrolling=true;
+   scrollSettled.Stop();scrollSettled.Start();
+   return true;
+  }
+
+  void EndScrollFrame(){
+   if(!scrolling)return;
+   scrollSettled.Stop();scrolling=false;
+   scrollers[activePage].ReleaseFrame();
+  }
+
+  void FinishMotion(){
+   scrollers[activePage].StopScrolling();
+   EndScrollFrame();
+  }
+
+  // Keep the native frame tracking the pointer. Reflow the controls once
+  // when dragging pauses or ends instead of on every WM_SIZE.
+  void CommitResize(){
+   resizeSettled.Stop();
+   if(!layoutDeferred)return;
+   layoutDeferred=false;
+   EndScrollFrame();
+   ResumeLayout(true);
+   if(!Disposing&&Visible)Invalidate(true);
+  }
+
+  void EndResizeGesture(){
+   interactiveResize=false;
+   CommitResize();EndScrollFrame();
   }
 
   protected override void Dispose(bool disposing){
    if(wheelHooked){Application.RemoveMessageFilter(this);wheelHooked=false;}
-   if(disposing){dpiRelayoutTimer.Stop();dpiRelayoutTimer.Dispose();}
+   if(disposing){scrollSettled.Dispose();resizeSettled.Dispose();dpiRelayoutTimer.Dispose();}
    base.Dispose(disposing);
   }
 
@@ -667,91 +841,45 @@ namespace DesktopZones {
    return null;
   }
 
-  void ApplyEdgeResizeDrag(Point curMouse){
-   int dx=curMouse.X-resizeStartMouse.X, dy=curMouse.Y-resizeStartMouse.Y;
-   int minW=MinimumSize.Width, minH=MinimumSize.Height;
-   int l=resizeStartBounds.Left, t=resizeStartBounds.Top, r=resizeStartBounds.Right, b=resizeStartBounds.Bottom;
-   int ht=activeResizeEdge;
-   if(ht==10||ht==13||ht==16)l=Math.Min(r-minW,l+dx);
-   if(ht==11||ht==14||ht==17)r=Math.Max(l+minW,r+dx);
-   if(ht==12||ht==13||ht==14)t=Math.Min(b-minH,t+dy);
-   if(ht==15||ht==16||ht==17)b=Math.Max(t+minH,b+dy);
-   var next=Rectangle.FromLTRB(l,t,r,b);
-   if(next!=Bounds){
-    Bounds=next;
-    FitSettingsWindow();
-    LayoutPageStack(activePage);
-   }
-  }
-
   internal void ToggleMaximize(){
-   if(isFullScreen){
-    isFullScreen=false;
-    if(!restoreBounds.IsEmpty)Bounds=restoreBounds;
-    SyncWindowChromeState();
-    return;
-   }
-   if(!isMaximized){
-    restoreBounds=Bounds;
-    isMaximized=true;
-    // Strictly use WorkingArea so the maximized window NEVER covers the Windows taskbar
-    Bounds=Screen.FromControl(this).WorkingArea;
-   }else{
-    isMaximized=false;
-    if(!restoreBounds.IsEmpty)Bounds=restoreBounds;
-   }
-   SyncWindowChromeState();
-   FitSettingsWindow();
+   if(isFullScreen){ToggleFullScreen();return;}
+   Native.SendMessage(Handle,0x0112,new IntPtr(isMaximized?0xF120:0xF030),IntPtr.Zero);
   }
 
   internal void ToggleFullScreen(){
    if(!isFullScreen){
-    if(!isMaximized)restoreBounds=Bounds;
-    isMaximized=false;
+    var screen=Screen.FromControl(this);
+    restoreMaximized=isMaximized;
+    restoreBounds=isMaximized?RestoreBounds:Bounds;
     isFullScreen=true;
-    Bounds=Screen.FromControl(this).Bounds;
+    if(isMaximized)WindowState=FormWindowState.Normal;
+    Bounds=screen.Bounds;
    }else{
     isFullScreen=false;
     if(!restoreBounds.IsEmpty)Bounds=restoreBounds;
+    if(restoreMaximized)WindowState=FormWindowState.Maximized;
+    else FitSettingsWindow();
    }
    SyncWindowChromeState();
-   FitSettingsWindow();
   }
 
   void SyncWindowChromeState(){
-   bool normal=(WindowState==FormWindowState.Normal&&!isMaximized&&!isFullScreen);
-   if(IsHandleCreated)Native.ApplyRoundedWindow(Handle,normal);
+   if(!IsHandleCreated||WindowState==FormWindowState.Minimized)return;
+   bool normal=!isMaximized&&!isFullScreen;
+   if(rounded==normal)return;
+   rounded=normal;
+   Native.ApplyRoundedWindow(Handle,normal);
    if(maxBtn!=null)maxBtn.Invalidate();
-   LayoutPageStack(activePage);
-   Invalidate(true);
   }
 
   protected override void OnResize(EventArgs e){
    base.OnResize(e);
-   if(IsHandleCreated){
-    Native.ApplyRoundedWindow(Handle,WindowState==FormWindowState.Normal&&!isMaximized&&!isFullScreen);
-    if(maxBtn!=null)maxBtn.Invalidate();
-   }
+   SyncWindowChromeState();
   }
 
   public bool PreFilterMessage(ref Message m){
-   if(!Visible||IsDisposed)return false;
-   if(activeResizeEdge!=0){
-    if(m.Msg==0x0200){ // WM_MOUSEMOVE while dragging border
-     var cur=CursorForHitTest(activeResizeEdge);
-     if(cur!=null)Cursor.Current=cur;
-     if((Control.MouseButtons&MouseButtons.Left)==0){activeResizeEdge=0;Capture=false;return false;}
-     ApplyEdgeResizeDrag(Cursor.Position);
-     return true;
-    }
-    if(m.Msg==0x0202){ // WM_LBUTTONUP ends border drag
-     activeResizeEdge=0;
-     Capture=false;
-     LayoutPageStack(activePage);
-     Invalidate(true);
-     return true;
-    }
-   }
+   if(!Visible||IsDisposed||!Enabled||WindowState==FormWindowState.Minimized)return false;
+   if(scrolling&&(m.Msg==0x201||m.Msg==0x204||m.Msg==0x100))FinishMotion();
    if(m.Msg==0x020A){ // WM_MOUSEWHEEL
     var sc=scrollers[activePage];
     if(sc!=null&&sc.Visible){
@@ -770,10 +898,9 @@ namespace DesktopZones {
       var cur=CursorForHitTest(ht);
       if(cur!=null)Cursor.Current=cur;
       if(m.Msg==0x0201){
-       activeResizeEdge=ht;
-       resizeStartMouse=Cursor.Position;
-       resizeStartBounds=Bounds;
-       Capture=true;
+       var pt=Cursor.Position;
+       Native.ReleaseCapture();
+       Native.SendMessage(Handle,0x00A1,new IntPtr(ht),new IntPtr(unchecked((pt.Y<<16)|(pt.X&0xffff))));
       }
       return true;
      }
@@ -789,11 +916,49 @@ namespace DesktopZones {
    }
   }
 
-  // Debounced live DPI switch handling (pure borderless window, zero Win32 non-client caption artifacts)
   protected override void WndProc(ref Message m){
-   if(m.Msg==0x02E0){ // WM_DPICHANGED
-    ScheduleDpiRelayout();
+   if(m.Msg==0x0231&&scrollers[activePage]!=null){ // WM_ENTERSIZEMOVE
+    interactiveResize=true;
+    // Freeze the current viewport for the initial drag. Reflow releases it
+    // once the pointer pauses, avoiding a full repaint at first movement.
+    scrollers[activePage].StopScrolling();
+    scrollSettled.Stop();
    }
+   if(m.Msg==0x0005){
+    if(m.WParam!=IntPtr.Zero&&scrollers[activePage]!=null){FinishMotion();EndResizeGesture();}
+    else if(interactiveResize&&m.WParam==IntPtr.Zero){
+     if(!layoutDeferred){SuspendLayout();layoutDeferred=true;}
+     resizeSettled.Stop();resizeSettled.Start();
+    }
+   }
+   if(m.Msg==0x0232||m.Msg==0x001F)EndResizeGesture(); // WM_EXITSIZEMOVE or WM_CANCELMODE
+   if(m.Msg==0x0317)m.LParam=new IntPtr(m.LParam.ToInt64()&~2L); // WM_PRINT: exclude system caption
+   if(m.Msg==0x0085){m.Result=IntPtr.Zero;return;} // No standard title bar paint.
+   if(m.Msg==0x0083){ // WM_NCCALCSIZE: keep native sizing margins outside the maximized client.
+    if(m.LParam!=IntPtr.Zero&&(Native.GetWindowLong(m.HWnd,-16)&0x01000000)!=0){
+     var frame=(Native.RECT)Marshal.PtrToStructure(m.LParam,typeof(Native.RECT));
+     var screen=Screen.FromRectangle(frame.Rect);
+     var area=isFullScreen?screen.Bounds:screen.WorkingArea;
+     if(frame.Rect.Contains(area)){
+      frame.L=area.Left;frame.R=area.Right;frame.T=area.Top;frame.B=area.Bottom;
+      Marshal.StructureToPtr(frame,m.LParam,false);
+     }
+    }
+    m.Result=IntPtr.Zero;return;
+   }
+   if(m.Msg==0x0086){m.Result=new IntPtr(1);return;}
+   if(m.Msg==0x0024&&m.LParam!=IntPtr.Zero){ // WM_GETMINMAXINFO
+    base.WndProc(ref m);
+    var limits=(WindowLimits)Marshal.PtrToStructure(m.LParam,typeof(WindowLimits));
+    var screen=Screen.FromHandle(m.HWnd);
+    var area=isFullScreen?screen.Bounds:screen.WorkingArea;
+    limits.maxPosition=new Native.POINT(area.Left-screen.Bounds.Left,area.Top-screen.Bounds.Top);
+    limits.maxSize=new Native.POINT(area.Width,area.Height);
+    Marshal.StructureToPtr(limits,m.LParam,false);
+    return;
+   }
+   if(m.Msg==0x001D){cachedFontNames=null;fontsLoaded=false; fontRequest++;if(activePage==1)PopulateFonts();}
+   if(m.Msg==0x02E0)ScheduleDpiRelayout();
    base.WndProc(ref m);
   }
 
@@ -826,16 +991,9 @@ namespace DesktopZones {
     if(e.Button==MouseButtons.Left){
      if(e.Clicks==2){ToggleMaximize();return;}
      if(isFullScreen)return;
-     if(isMaximized&&!restoreBounds.IsEmpty){
-      var cur=Cursor.Position;
-      float ratio=(float)(cur.X-Left)/Math.Max(1,Width);
-      isMaximized=false;
-      int nx=cur.X-(int)(restoreBounds.Width*ratio);
-      int ny=Math.Max(Screen.FromPoint(cur).WorkingArea.Top,cur.Y-IosTheme.S(20));
-      Bounds=new Rectangle(nx,ny,restoreBounds.Width,restoreBounds.Height);
-      SyncWindowChromeState();
-     }
-     Native.ReleaseCapture();Native.SendMessage(Handle,0x00A1,(IntPtr)2,IntPtr.Zero);
+     var p=Cursor.Position;
+     Native.ReleaseCapture();
+     Native.SendMessage(Handle,0x00A1,new IntPtr(2),new IntPtr(unchecked((p.Y<<16)|(p.X&0xffff))));
      FitSettingsWindow();
     }
    };
@@ -972,7 +1130,7 @@ namespace DesktopZones {
    // Top drag strip with calm minimal —, □ (maximize/fullscreen), and × window buttons
    topDragBar=new ClipPanel{Dock=DockStyle.Top,Height=IosTheme.S(84),BackColor=IosTheme.CanvasBg};
    EnableDragMove(topDragBar);
-   var minBtn=MakeWindowIconBtn("min",delegate{WindowState=FormWindowState.Minimized;});
+   var minBtn=MakeWindowIconBtn("min",delegate{Native.PostMessage(Handle,0x0112,new IntPtr(0xF020),IntPtr.Zero);});
    maxBtn=MakeWindowIconBtn("max",delegate{ToggleMaximize();});
    var closeBtn=MakeWindowIconBtn("close",delegate{app.CloseEditor();});
    var chromeTip=new ToolTip();
@@ -1021,8 +1179,8 @@ namespace DesktopZones {
    if(string.IsNullOrEmpty(q))return;
    string low=q.ToLowerInvariant();
    if(ContainsAny(low,"外观","玻璃","毛玻璃","液态","圆角","颜色","底色","字体","标题","阴影","边框","壁纸","取色","任务栏","透明","亚克力","glass","blur","liquid","font","color","radius","border","shadow","taskbar","translucent"))SelectPage(1);
-   else if(ContainsAny(low,"方案","模板","多屏","导出","导入","备份","恢复","默认","profile","template","backup","export","import","reset"))SelectPage(2);
-   else if(ContainsAny(low,"网格","参考线","双击","交互","grid","guide","double","interact"))SelectPage(3);
+   else if(ContainsAny(low,"方案","模板","多屏","导出","导入","备份","恢复","默认","历史","时光机","迁移","重建","history","migrate","profile","template","backup","export","import","reset"))SelectPage(2);
+   else if(ContainsAny(low,"网格","参考线","双击","交互","收纳","分类","规则","便签","安全","归档","待办","safety","sticky","note","inbox","grid","guide","double","interact"))SelectPage(3);
    else if(ContainsAny(low,"快捷","热键","退出","关闭","打开","壁纸","隐藏","shortcut","hotkey","quit","exit","close","open","wallpaper","hide"))SelectPage(4);
    else if(ContainsAny(low,"语言","开机","自启","内存","性能","释放","截图","language","startup","memory","ram","trim"))SelectPage(5);
    else if(ContainsAny(low,"分区","布局","位置","对齐","锁定","多选","折叠","胶囊","传送门","文件夹","收起","展开","zone","layout","align","lock","capsule","portal","collapse","fold","folder"))SelectPage(0);
@@ -1034,6 +1192,8 @@ namespace DesktopZones {
   }
 
   internal void SelectPage(int index){
+   // Freeze the outgoing offset before hiding its child windows.
+   FinishMotion();
    activePage=Math.Max(0,Math.Min(5,index));
    string[] titles={
     Ui.Text("分区与布局","Zones & Layout"),
@@ -1046,36 +1206,44 @@ namespace DesktopZones {
    string[] subs={
     Ui.Text("调整桌面分区位置与尺寸，支持多选并批量对齐。","Arrange desktop zones, adjust dimensions, or align multiple zones at once."),
     Ui.Text("自定义玻璃材质、配色、边框与标题排版，支持多选统一修改。","Customize glass materials, palette, borders, and titles across selected zones."),
-    Ui.Text("保存场景化布局方案、套用网格模板或导出配置文件。","Save reusable layout profiles, apply grid templates, or back up settings."),
-    Ui.Text("配置桌面网格吸附、磁吸对齐参考线与双击交互行为。","Configure desktop grid snapping, alignment guides, and double-click behavior."),
+    Ui.Text("切换布局方案、查看历史快照，或按现有图标重建分区。","Switch layouts, restore snapshots or group existing icons."),
+    Ui.Text("设置新文件收纳规则、网格吸附与双击隐藏。","Set up inbox rules, grid snapping and double-click actions."),
     Ui.Text("为打开/关闭设置、退出应用、桌面显隐与纯净壁纸自定义全局热键。","Customize global hotkeys for opening/closing settings, exiting, toggling zones, and pure wallpaper."),
     Ui.Text("设置界面语言、开机自启动与后台轻量内存释放。","Manage language, startup launch, and background memory optimization.")
    };
    headerTitle.Text=titles[activePage];
    headerSubtitle.Text=subs[activePage];
+   pages[activePage].Visible=true;
    for(int i=0;i<6;i++){
     navItems[i].Selected=(i==activePage);
-    pages[i].Visible=(i==activePage);
+    if(i!=activePage)pages[i].Visible=false;
    }
    if(activePage==1){
+    PopulateFonts();
     RebuildAppearancePills();
     if(!wpSampled){wpSampled=true;SampleWallpaperPalettes();}
     miniPreview.Invalidate();
     LayoutStickyAppearanceBar();
    }
-   if(activePage==2){RebuildProfileRows();}
    if(activePage==5){RefreshMemoryMetric();RefreshStartup();}
    LayoutPageStack(activePage);
    UpdateHeaderBadge();
+   if(mainPane.Visible){
+    mainPane.Invalidate(true);
+    Invalidate();
+   }
   }
 
    bool layingOut;
    void LayoutPageStack(int pageIdx){
     if(layingOut)return;
     var sc=scrollers[pageIdx];
-    if(sc==null)return;
+    // Visible includes all ancestors. RefreshAll also runs while hidden,
+    // when measuring would collapse the stack and reset its scroll offset.
+    if(sc==null||!sc.Visible||WindowState==FormWindowState.Minimized)return;
     layingOut=true;
     try{
+     if(pageIdx==0)MeasureZoneCard();
      if(pageIdx==1)LayoutStickyAppearanceBar();
      int vw=sc.ViewportWidth;
      int cw=ContentWidth(vw);
@@ -1352,7 +1520,7 @@ namespace DesktopZones {
     if(loading)return;var z=app.ActiveTargets().FirstOrDefault();if(z==null)return;
     app.PushUndo();z.ShowCapsuleIcon=showCapsuleIconSwitch.Checked;app.Save();app.Render();
     portalIconPickerRow.Visible=z.ShowCapsuleIcon;
-    RelayoutPortalGroup();preview.Invalidate();UpdateUndoButtons();
+    LayoutPageStack(0);preview.Invalidate();UpdateUndoButtons();
    };
    portalShowIconRow=MakeSettingRow(Ui.Text("显示胶囊图标","Show Capsule Icon"),Ui.Text("关闭后保持纯文字胶囊；开启后可自选统一极简图标","Off for pure text; on to choose a unified minimal icon"),showCapsuleIconSwitch,true);
 
@@ -1506,10 +1674,14 @@ namespace DesktopZones {
   }
 
   void RebuildZoneRows(){
+   if(app.Layout.Zones.Count>0&&zoneListHost.Controls.Count==app.Layout.Zones.Count&&
+      zoneListHost.Controls.OfType<IosZoneRow>().Select(r=>r.ZoneRef).SequenceEqual(app.Layout.Zones)){
+    foreach(IosZoneRow row in zoneListHost.Controls){row.Selected=app.IsSelected(row.ZoneRef);row.Invalidate();}
+    return;
+   }
    var listCard=zoneListHost.Parent as IosCard;
    zoneListHost.SuspendLayout();
-   foreach(Control c in zoneListHost.Controls)c.Dispose();
-   zoneListHost.Controls.Clear();
+   while(zoneListHost.Controls.Count>0)zoneListHost.Controls[zoneListHost.Controls.Count-1].Dispose();
    int y=0;
    for(int i=0;i<app.Layout.Zones.Count;i++){
     int idx=i;var z=app.Layout.Zones[i];
@@ -1557,6 +1729,7 @@ namespace DesktopZones {
 
   void RemoveSelected(){
    var targets=app.ActiveTargets();if(targets.Count==0)return;
+   if(!app.CanReplace(app.Layout.Zones.Except(targets)))return;
    app.PushUndo();foreach(var z in targets)app.Layout.Zones.Remove(z);
    app.SelectSingle(app.Layout.Zones.FirstOrDefault());app.Save();app.Render();RefreshAll();
   }
@@ -1594,7 +1767,7 @@ namespace DesktopZones {
    var z=targets[0];
    string trimmedName=nameBox.InputText.Trim();if(!string.IsNullOrEmpty(trimmedName))z.Name=trimmedName;
    z.Subtitle=(subtitleBox.InputText??"").Trim();z.Normalize();
-   app.ScheduleSave();app.Render();preview.Invalidate();
+   app.ScheduleSave();app.ScheduleRender();preview.Invalidate();
    foreach(Control c in zoneListHost.Controls)c.Invalidate();
   }
 
@@ -1754,7 +1927,7 @@ namespace DesktopZones {
    titleAlignSeg.SelectedIndexChanged+=delegate{if(loading)return;string ta=titleAlignSeg.SelectedValue;BatchEditAppearance(true,delegate(Zone z){z.TitleAlign=ta;});};
 
    fontBox=new CleanDropdown(180);
-   PopulateFonts();
+   fontBox.SetItems(new[]{"黑体","Microsoft YaHei UI","Segoe UI"});
    fontBox.SelectedIndexChanged+=delegate{if(loading||string.IsNullOrEmpty(fontBox.SelectedItem))return;string fn=fontBox.SelectedItem;BatchEditAppearance(true,delegate(Zone z){z.TitleFont=fn;});};
 
    titleSizeSlider=new IosSlider{Minimum=10,Maximum=48};titleSizeBox=new StableNumeric(10,48,0,1m);
@@ -1906,8 +2079,8 @@ namespace DesktopZones {
     }else if(activeTaskbarStateKey=="maximized"){
      app.Layout.TaskbarMaximizedNormal=(st.Enabled&&st.Accent=="normal");
     }
-    app.Save();
-    app.SyncTaskbar();
+    app.ScheduleSave();
+    app.ScheduleTaskbar();
    };
 
    taskbarStateEnSwitch=new IosSwitch();
@@ -1990,7 +2163,7 @@ namespace DesktopZones {
    };
    tbReloadBtn=new IosButton{Text=Ui.Text("重置状态","Reload"),Height=IosTheme.S(28),Kind=IosButtonKind.Secondary,Margin=new Padding(0,0,IosTheme.S(8),0)};
    tbReloadBtn.Width=FitPillWidth(tbReloadBtn.Text,74);
-   tbReloadBtn.Click+=delegate{var msg=TaskbarManager.Reload(app.Layout);app.SetStatus(msg??Ui.Text("已重置任务栏动态状态","Taskbar state reloaded"));};
+   tbReloadBtn.Click+=delegate{var msg=TaskbarManager.Reload(app.Layout);ShowTaskbarOwner();app.SetStatus(msg??Ui.Text("已重置任务栏动态状态","Taskbar state reloaded"));};
    tbEditCfgBtn=new IosButton{Text=Ui.Text("编辑 JSON","Edit JSON"),Height=IosTheme.S(28),Kind=IosButtonKind.Secondary,Margin=new Padding(0,0,IosTheme.S(8),0)};
    tbEditCfgBtn.Width=FitPillWidth(tbEditCfgBtn.Text,82);
    tbEditCfgBtn.Click+=delegate{TaskbarManager.OpenConfigFile(app.Layout);};
@@ -2035,7 +2208,37 @@ namespace DesktopZones {
    p1PillBar.SetBounds(pad,pad,Math.Max(IosTheme.S(140),miniPreview.Left-pad-gap),availH);
   }
 
+  bool fontsLoaded;
+  int fontRequest;
+  static string[] cachedFontNames;
+  static DateTime fontCacheUntil;
   void PopulateFonts(){
+   if(fontsLoaded)return;
+   fontsLoaded=true;
+   if(cachedFontNames!=null&&DateTime.UtcNow<fontCacheUntil){
+    fontBox.SetItems(cachedFontNames);
+    fontBox.Enabled=app.ActiveTargets().Count>0;
+    if(app.Selected!=null)fontBox.SetQuietText(app.Selected.TitleFont);
+    return;
+   }
+   int request=++fontRequest;
+   fontBox.Enabled=false;
+   System.Threading.ThreadPool.QueueUserWorkItem(delegate{
+    string[] names;
+    try{names=ReadFontNames();}catch(Exception){names=new[]{"黑体","Microsoft YaHei UI","Segoe UI"};}
+    try{
+     BeginInvoke((Action)delegate{
+      if(IsDisposed||request!=fontRequest)return;
+      cachedFontNames=names;fontCacheUntil=DateTime.UtcNow.AddMinutes(5);
+      fontBox.SetItems(names);
+      if(app.Selected!=null)fontBox.SetQuietText(app.Selected.TitleFont);
+      fontBox.Enabled=app.ActiveTargets().Count>0;
+     });
+    }catch(InvalidOperationException){}
+   });
+  }
+
+  static string[] ReadFontNames(){
    var preferred=new[]{"黑体","微软雅黑","Microsoft YaHei UI","等线","宋体","楷体","Segoe UI","Arial"};
    var installed=new HashSet<string>(StringComparer.OrdinalIgnoreCase);
    try{
@@ -2047,9 +2250,9 @@ namespace DesktopZones {
    }catch(ArgumentException){}
    var list=new List<string>();
    foreach(var p in preferred)if(installed.Contains(p))list.Add(p);
-   foreach(var name in installed.OrderBy(n=>n))if(!list.Contains(name))list.Add(name);
+   foreach(var name in installed.OrderBy(n=>n))if(!preferred.Contains(name))list.Add(name);
    if(list.Count==0)list.Add("黑体");
-   fontBox.SetItems(list);
+   return list.ToArray();
   }
 
   void BindSliderAndBox(IosSlider slider,StableNumeric num,Action<int> apply){
@@ -2090,8 +2293,8 @@ namespace DesktopZones {
     ?Ui.Text("已从当前壁纸提取 3 组和谐方案，点击即套用","Sampled 3 palettes from your current wallpaper")
     :Ui.Text("已生成 3 组均衡方案，点击即套用","Generated 3 balanced palettes");
    p1WpGrid.SuspendLayout();
-   foreach(Control c in p1WpGrid.Controls)c.Dispose();
-   p1WpGrid.Controls.Clear();wpCards.Clear();
+   while(p1WpGrid.Controls.Count>0)p1WpGrid.Controls[p1WpGrid.Controls.Count-1].Dispose();
+   wpCards.Clear();
    foreach(var p in palettes){
     var captured=p;
     var card=new SelectableOptionCard{Text=captured.Label,SwatchFill=captured.Fill};
@@ -2128,8 +2331,7 @@ namespace DesktopZones {
   void RebuildAppearancePills(){
    if(p1PillBar==null)return;
    p1PillBar.SuspendLayout();
-   foreach(Control c in p1PillBar.Controls)c.Dispose();
-   p1PillBar.Controls.Clear();
+   while(p1PillBar.Controls.Count>0)p1PillBar.Controls[p1PillBar.Controls.Count-1].Dispose();
    bool allSelected=app.Layout.Zones.Count>0&&app.ActiveTargets().Count>=app.Layout.Zones.Count;
    var allChip=new IosChip{Text=Ui.Text("全部","All"),Selected=allSelected,Width=IosTheme.S(52),Margin=new Padding(0,0,IosTheme.S(6),IosTheme.S(6))};
    allChip.Click+=delegate{
@@ -2189,6 +2391,7 @@ namespace DesktopZones {
     string key=t.Key;
     var card=new SelectableOptionCard{Text=Ui.Text(t.Zh,t.En),Subtitle=Ui.Text(t.DZ,t.DE)};
     card.Click+=delegate{
+     if(!app.CanReplace(new Zone[0]))return;
      app.PushUndo();string sc=Screen.PrimaryScreen.DeviceName;
      var cur=app.ActiveTargets().FirstOrDefault();if(cur!=null)sc=cur.ScreenName;
      var screenObj=Screen.AllScreens.FirstOrDefault(s=>s.DeviceName==sc)??Screen.PrimaryScreen;
@@ -2222,11 +2425,21 @@ namespace DesktopZones {
    resetBtn.Width=FitPillWidth(resetBtn.Text,82);
    resetBtn.Click+=delegate{
     if(MessageBox.Show(this,Ui.Text("确定恢复默认 4 个分区布局吗？（可使用撤销恢复）","Reset to the default 4-zone layout? (You can undo this.)"),Ui.Text("恢复默认","Reset Layout"),MessageBoxButtons.YesNo,MessageBoxIcon.Question)!=DialogResult.Yes)return;
+    if(!app.CanReplace(new Zone[0]))return;
     app.PushUndo();app.Layout.Zones=DesktopZones.Layout.Default().Zones;
     app.SelectSingle(app.Layout.Zones.FirstOrDefault());app.SnapAll();app.Save();app.Render();RefreshAll();
    };
 
+   schedule=new IosSegment(new[]{Ui.Text("关闭","Off"),Ui.Text("每日","Daily"),Ui.Text("每周","Weekly")},new[]{"off","daily","weekly"});
+   schedule.SelectedIndexChanged+=delegate{if(!loading){app.Layout.BackupSchedule=schedule.SelectedValue;app.Save();}};
+   var browseHistory=new IosButton{Text=Ui.Text("查看历史","History"),Width=IosTheme.S(110)};
+   browseHistory.Click+=delegate{OrganizationUI.ShowHistory(this,app,false);};
+   var migrate=new IosButton{Text=Ui.Text("生成预览","Preview"),Width=IosTheme.S(110)};
+   migrate.Click+=delegate{OrganizationUI.ShowHistory(this,app,true);};
    FinishCard(backupCard,
+    MakeSettingRow(Ui.Text("布局时光机","Layout history"),Ui.Text("预览、备份或恢复历史布局","Preview, save or restore layouts"),browseHistory,true),
+    MakeSettingRow(Ui.Text("自动备份","Scheduled backup"),Ui.Text("开启后也会在编辑前留档","Also saves before edits"),schedule,true),
+    MakeSettingRow(Ui.Text("从桌面重建分区","Rebuild from desktop"),Ui.Text("按已有图标的位置分组，不移动文件","Group visible icons without moving files"),migrate,true),
     MakeSettingRow(Ui.Text("按显示器组合自动切换布局","Auto-Switch per Display Setup"),Ui.Text("插拔外接屏时自动恢复对应布局","Remembers layouts for each monitor setup"),autoMonitorSwitch,true),
     MakeSettingRow(Ui.Text("配置文件 (.json)","Configuration File (.json)"),Ui.Text("备份或恢复分区、方案及应用设置。导入支持撤销。","Back up or restore zones, profiles, and settings. Import can be undone."),ioWrap,true),
     MakeSettingRow(Ui.Text("恢复默认布局","Reset Layout"),Ui.Text("将分区还原为初始 4 区布局","Restore the default 4-zone arrangement"),resetBtn,false)
@@ -2247,8 +2460,7 @@ namespace DesktopZones {
   void RebuildProfileRows(){
    var card=profileListHost.Parent as IosCard;
    profileListHost.SuspendLayout();
-   foreach(Control c in profileListHost.Controls)c.Dispose();
-   profileListHost.Controls.Clear();
+   while(profileListHost.Controls.Count>0)profileListHost.Controls[profileListHost.Controls.Count-1].Dispose();
    int y=0, rowW=Math.Max(IosTheme.S(420),profileListHost.Width);
    for(int i=0;i<app.Layout.Profiles.Count;i++){
     var prof=app.Layout.Profiles[i];bool hasDiv=(i<app.Layout.Profiles.Count-1);
@@ -2294,7 +2506,7 @@ namespace DesktopZones {
    using(var dlg=new OpenFileDialog{Filter="JSON (*.json)|*.json"}){
     if(dlg.ShowDialog(this)!=DialogResult.OK)return;
     try{
-     app.ImportConfiguration(Store.ReadFile(dlg.FileName));
+     OrganizationUI.Apply(app,Store.ReadFile(dlg.FileName));
     }catch(Exception e){MessageBox.Show(this,e.Message,Ui.Text("导入失败","Import Failed"));}
    }
   }
@@ -2313,14 +2525,50 @@ namespace DesktopZones {
    guidesSwitch.CheckedChanged+=delegate{if(loading)return;app.Layout.ShowGuides=guidesSwitch.Checked;app.Save();};
    dblClickSwitch=new IosSwitch();
    dblClickSwitch.CheckedChanged+=delegate{if(loading)return;app.Layout.DoubleClickOpensSettings=dblClickSwitch.Checked;app.Save();};
+   dblBlankHideSwitch=new IosSwitch();
+   dblBlankHideSwitch.CheckedChanged+=delegate{
+    if(loading)return;
+    app.Layout.DoubleClickDesktopHide=dblBlankHideSwitch.Checked;
+    app.SyncBlankDesktopHook();
+    UpdateBlankHideModeEnabled();
+    app.Save();
+   };
+   dblBlankHideModeSeg=new IosSegment(
+    new[]{Ui.Text("分区","Zones"),Ui.Text("图标","Icons"),Ui.Text("两者","Both"),Ui.Text("全隐","All")},
+    new[]{"zones","icons","both","pure"}
+   );
+   dblBlankHideModeSeg.SelectedIndexChanged+=delegate{
+    if(loading)return;
+    app.Layout.DoubleClickDesktopHideMode=dblBlankHideModeSeg.SelectedValue;
+    app.Save();
+   };
 
+   inboxButton=new IosButton{Width=IosTheme.S(146)};
+   inboxButton.Click+=delegate{if(app.Inbox!=null){using(var dialog=OrganizationUI.Rules(app))dialog.ShowDialog(this);UpdateInboxText();}};
+   var safety=new IosButton{Width=IosTheme.S(138),Text=Ui.Text("查看文件","Review files")};
+   safety.Click+=delegate{ArchiveSafety.Show(this,app.Ledger,app);};
+   var notes=new IosButton{Width=IosTheme.S(138),Text=Ui.Text("新建便签","New note")};
+   notes.Click+=delegate{app.NewNote();};
    FinishCard(interCard,
+    MakeSettingRow(Ui.Text("文件安全中心","File safety"),Ui.Text("查找已移动的文件，放回原始目录","Find archived items and return them to their original folders"),safety,true),
+    MakeSettingRow(Ui.Text("桌面便签","Sticky notes"),Ui.Text("本地自动保存，支持置顶、折叠与待办","Local autosave, pinning, folding and checklists"),notes,true),
+    MakeSettingRow(Ui.Text("智能收纳箱","Smart inbox"),Ui.Text("按类型收纳，支持默认分区、排除项和规则试算","Route new items by type with exclusions"),inboxButton,true),
     MakeSettingRow(Ui.Text("自动对齐桌面网格","Snap to Desktop Grid"),Ui.Text("拖拽分区时自动贴合系统图标网格","Align zones cleanly to the Windows desktop icon grid"),snapSwitch,true),
     MakeSettingRow(Ui.Text("拖拽时显示对齐参考线","Show Alignment Guides"),Ui.Text("靠近其他分区边缘或屏幕中线时显示磁吸参考线","Display smart snap lines against edges and screen center"),guidesSwitch,true),
-    MakeSettingRow(Ui.Text("双击分区打开设置","Double-Click Zone for Settings"),Ui.Text("在桌面调整模式中双击任意分区快速返回设置","Quickly return to settings by double-clicking a zone"),dblClickSwitch,false)
+    MakeSettingRow(Ui.Text("双击分区打开设置","Double-Click Zone for Settings"),Ui.Text("在桌面调整模式中双击任意分区快速返回设置","Quickly return to settings by double-clicking a zone"),dblClickSwitch,true),
+    MakeSettingRow(Ui.Text("双击桌面空白处隐藏","Double-Click Blank Desktop to Hide"),Ui.Text("在无图标的桌面空白处双击自动隐身，再次双击还原","Double-click empty desktop space to hide or restore"),dblBlankHideSwitch,true),
+    MakeSettingRow(Ui.Text("双击隐藏范围","Hide on double-click"),Ui.Text("全隐会同时隐藏任务栏","All also hides taskbars"),dblBlankHideModeSeg,false)
    );
 
    host.Controls.AddRange(new Control[]{interTitle,interCard});
+  }
+
+  void UpdateInboxText(){
+   inboxButton.Text=app.Inbox!=null&&app.Inbox.Running?Ui.Text("已开启 · 编辑规则","On · Edit rules"):Ui.Text("已关闭 · 设置规则","Off · Set rules");
+  }
+
+  void UpdateBlankHideModeEnabled(){
+   if(dblBlankHideModeSeg!=null)dblBlankHideModeSeg.Enabled=dblBlankHideSwitch!=null&&dblBlankHideSwitch.Checked;
   }
 
   // =========================================================================
@@ -2492,7 +2740,7 @@ namespace DesktopZones {
 
    FinishCard(perfCard,
     MakeSettingRow(Ui.Text("当前内存工作集","Memory Footprint"),Ui.Text("关闭设置窗口后将自动回落至极低占用","Drops to minimal footprint after closing settings"),memMetricLabel,true),
-    MakeSettingRow(Ui.Text("关闭设置后自动释放内存","Auto-Release on Close"),Ui.Text("销毁界面缓存并压缩工作集，保持常驻轻巧","Disposes UI resources and trims working set on close"),trimOnCloseSwitch,true),
+    MakeSettingRow(Ui.Text("关闭设置后自动释放内存","Auto-Release on Close"),Ui.Text("保留窗口 12 秒以便快速重开，随后释放","Keep the window for 12 seconds for fast reopening"),trimOnCloseSwitch,true),
     MakeSettingRow(Ui.Text("快捷维护","Maintenance"),Ui.Text("手动清理内存、壁纸缓存或保存桌面截图","Trim memory, refresh blur cache, or capture desktop"),memWrap,false)
    );
 
@@ -2511,14 +2759,14 @@ namespace DesktopZones {
   internal void RefreshList(){RefreshAll();}
 
   internal void RefreshAll(){
-   RebuildZoneRows();RebuildAppearancePills();RebuildProfileRows();
+   RebuildZoneRows();RebuildProfileRows();
    SyncSelectionUi();SyncSettingsToggles();SyncHiddenState();
    RefreshMemoryMetric();UpdateUndoButtons();
   }
 
   void SyncSelectionUi(){
    foreach(Control c in zoneListHost.Controls){var r=c as IosZoneRow;if(r!=null)r.Selected=app.IsSelected(r.ZoneRef);}
-   LoadFields();LoadAppearanceFields();RebuildAppearancePills();
+   LoadFields();LoadAppearanceFields();if(activePage==1)RebuildAppearancePills();
    if(layoutZonePreview!=null)layoutZonePreview();
    LayoutStickyAppearanceBar();
    UpdateHeaderBadge();preview.Invalidate();miniPreview.Invalidate();
@@ -2532,15 +2780,14 @@ namespace DesktopZones {
    }else headerBadge.Visible=false;
   }
 
-  void RelayoutPortalGroup(){
-   if(portalGroupPanel==null||p0SingleCard==null)return;
+  void MeasureZoneCard(){
+   if(portalGroupPanel==null||p0SingleCard==null||!p0SingleCard.Visible)return;
    int pgH=0;
    foreach(Control row in portalGroupPanel.Controls)if(row.Visible)pgH+=row.Height;
    portalGroupPanel.Height=pgH;
    int cardH=4;
    foreach(Control rc in p0SingleCard.Controls)if(rc.Visible)cardH+=rc.Height;
    p0SingleCard.Height=cardH;
-   LayoutPageStack(0);
   }
 
   void LoadFields(){
@@ -2585,14 +2832,11 @@ namespace DesktopZones {
      contentViewSeg.SetQuietValue(ContentViews.Normalize(z.ContentView));
      autoCollapseSwitch.SetQuiet(z.AutoCollapse);
      lockSwitch.SetQuiet(z.Locked);hideZoneSwitch.SetQuiet(z.Hidden);
-     RelayoutPortalGroup();
     }else if(multi){
      multiBadgeLabel.Text=Ui.Format("已选中 {0} 个分区 — 批量对齐与状态","{0} zones selected — batch layout & status",targets.Count);
     }else{
      p0SingleCard.Enabled=false;nameBox.InputText="";subtitleBox.InputText="";
      portalGroupPanel.Visible=false;
-     int cardH=4;foreach(Control rc in p0SingleCard.Controls)if(rc.Visible)cardH+=rc.Height;
-     p0SingleCard.Height=cardH;
     }
     LayoutPageStack(0);
    }finally{loading=false;}
@@ -2606,9 +2850,13 @@ namespace DesktopZones {
    }){
     if(dlg.ShowDialog(this)!=DialogResult.OK)return;
     string reason;
-    if(!DesktopShellCatalog.IsSafePortalFolder(dlg.SelectedPath,out reason)){
+    if(!ArchiveSafety.AllowDestination(dlg.SelectedPath,out reason)){
      MessageBox.Show(this,reason,Ui.Text("目录安全校验","Folder Safety Check"),MessageBoxButtons.OK,MessageBoxIcon.Warning);
      return;
+    }
+    var old=app.Ledger.Read();
+    if(app.Ledger.Warning!=null||(!String.Equals(z.FolderPath,dlg.SelectedPath,StringComparison.OrdinalIgnoreCase)&&old.Entries.Any(e=>e!=null&&e.WasMoved&&e.ZoneId==z.Id))){
+     MessageBox.Show(this,app.Ledger.Warning??Ui.Text("请先在文件安全中心放回该胶囊中的归档项目。","Return this capsule's archived items in File safety first."));return;
     }
     app.PushUndo();
     z.FolderPath=dlg.SelectedPath;
@@ -2629,7 +2877,7 @@ namespace DesktopZones {
     customImgPickBtn.Enabled=has;customImgClearBtn.Enabled=has&&!string.IsNullOrWhiteSpace(z.CustomImage);
     borderWidthSeg.Enabled=has;borderAlphaSlider.Enabled=has;borderAlphaBox.Enabled=has;shadowSwitch.Enabled=has;
     showTitleSwitch.Enabled=has;titleStyleSeg.Enabled=has;titleAlignSeg.Enabled=has;
-    fontBox.Enabled=has;titleSizeSlider.Enabled=has;titleSizeBox.Enabled=has;headerExtraSlider.Enabled=has;headerExtraBox.Enabled=has;
+    fontBox.Enabled=has&&(!fontsLoaded||cachedFontNames!=null);titleSizeSlider.Enabled=has;titleSizeBox.Enabled=has;headerExtraSlider.Enabled=has;headerExtraBox.Enabled=has;
     titleAlphaSlider.Enabled=has;titleAlphaBox.Enabled=has;boldSwitch.Enabled=has;titleShadowSwitch.Enabled=has;
     if(!has)return;
     fillSwatch.SwatchColor=Color.FromArgb(255,z.R,z.G,z.B);
@@ -2666,6 +2914,11 @@ namespace DesktopZones {
     snapSwitch.SetQuiet(app.Layout.SnapToGrid);
     guidesSwitch.SetQuiet(app.Layout.ShowGuides);
     dblClickSwitch.SetQuiet(app.Layout.DoubleClickOpensSettings);
+    schedule.SetQuietValue(app.Layout.BackupSchedule);
+    UpdateInboxText();
+    dblBlankHideSwitch.SetQuiet(app.Layout.DoubleClickDesktopHide);
+    dblBlankHideModeSeg.SetQuietValue(app.Layout.DoubleClickDesktopHideMode);
+    UpdateBlankHideModeEnabled();
     foreach(var act in hotkeySyncActions)act();
     trimOnCloseSwitch.SetQuiet(app.Layout.TrimOnClose);
     langSeg.SetQuietValue(Ui.Preference);
@@ -2702,7 +2955,17 @@ namespace DesktopZones {
    }finally{loading=prevLoad;}
   }
 
+  internal void ShowTaskbarOwner(){
+   if(tbInstallStatusLbl==null||TaskbarManager.IsInstalling||!TaskbarManager.IsAvailable)return;
+   string line=!app.Layout.TaskbarEnabled?Ui.Text("内置组件已关闭，任务栏由系统或其他应用管理。","Integration off. Windows or another app manages the taskbar."):
+    TaskbarManager.PausedForExternal?TaskbarManager.ConflictMessage:
+    TaskbarManager.IsManaged?Ui.Text("内置版运行中。请勿同时启用独立版 TranslucentTB 的开机启动。","Built-in mode active. Keep external TranslucentTB startup disabled."):
+    Ui.Text("内置组件未运行。可点击重新加载，或检查独立版是否正在运行。","Not running. Reload or check for a standalone instance.");
+   if(tbInstallStatusLbl.Text!=line)tbInstallStatusLbl.Text=line;
+  }
+
   void UpdateTaskbarControlsEnabled(){
+   ShowTaskbarOwner();
    bool available=TaskbarManager.IsAvailable;
    if(taskbarSwitch!=null)taskbarSwitch.Enabled=available||app.Layout.TaskbarEnabled;
    bool sub=available&&app.Layout.TaskbarEnabled;
@@ -2728,10 +2991,19 @@ namespace DesktopZones {
    }
   }
 
+  int startupRequest;
   internal void RefreshStartup(){
-   loading=true;
-   try{startupSwitch.SetQuiet(StartupGuard.MainEnabled||StartupGuard.Enabled);}
-   catch{}finally{loading=false;}
+   int request=++startupRequest;
+   startupSwitch.Enabled=false;
+   System.Threading.ThreadPool.QueueUserWorkItem(delegate{
+    bool enabled=StartupGuard.MainEnabled||StartupGuard.Enabled;
+    try{
+     BeginInvoke((Action)delegate{
+      if(IsDisposed||request!=startupRequest)return;
+      startupSwitch.SetQuiet(enabled);startupSwitch.Enabled=true;
+     });
+    }catch(InvalidOperationException){}
+   });
   }
 
   void RefreshMemoryMetric(){

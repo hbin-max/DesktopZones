@@ -216,5 +216,37 @@ namespace DesktopZones {
   [DllImport("winmm.dll")] internal static extern uint timeEndPeriod(uint period);
   [DllImport("user32.dll")] internal static extern IntPtr GetForegroundWindow();
   [DllImport("user32.dll")] internal static extern IntPtr WindowFromPoint(POINT pt);
+  internal delegate IntPtr LowLevelMouseProc(int nCode,IntPtr wParam,IntPtr lParam);
+  [StructLayout(LayoutKind.Sequential)] internal struct MSLLHOOKSTRUCT {
+   public POINT pt;
+   public uint mouseData, flags, time;
+   public IntPtr dwExtraInfo;
+  }
+  [DllImport("user32.dll",SetLastError=true)] internal static extern IntPtr SetWindowsHookEx(int idHook,LowLevelMouseProc lpfn,IntPtr hMod,uint dwThreadId);
+  [DllImport("user32.dll",SetLastError=true)] internal static extern bool UnhookWindowsHookEx(IntPtr hhk);
+  [DllImport("user32.dll")] internal static extern IntPtr CallNextHookEx(IntPtr hhk,int nCode,IntPtr wParam,IntPtr lParam);
+  [DllImport("kernel32.dll",CharSet=CharSet.Unicode)] internal static extern IntPtr GetModuleHandle(string lpModuleName);
+
+  internal static bool IsDesktopShellClass(string className){
+   return className=="SysListView32"||className=="SHELLDLL_DefView"||className=="WorkerW"||className=="Progman";
+  }
+
+  internal static bool TryClassifyDesktopWindow(IntPtr hwnd,out IntPtr listView,out bool iconsVisible){
+   listView=FindDesktopListView();
+   iconsVisible=listView!=IntPtr.Zero&&IsWindowVisible(listView);
+   if(hwnd==IntPtr.Zero||listView==IntPtr.Zero||Class(listView)!="SysListView32")return false;
+   if(iconsVisible&&hwnd==listView)return true;
+   // When Pure Wallpaper hides SysListView32, clicks land directly on SHELLDLL_DefView, WorkerW, or Progman owned by Explorer.
+   string cls=Class(hwnd);
+   if(!IsDesktopShellClass(cls))return false;
+   IntPtr prog=FindWindow("Progman",null);
+   if(prog==IntPtr.Zero)return false;
+   uint expPid, hitPid;
+   GetWindowThreadProcessId(prog,out expPid);
+   GetWindowThreadProcessId(hwnd,out hitPid);
+   if(hitPid!=expPid)return false;
+   var def=GetParent(listView);
+   return hwnd==def||(!iconsVisible&&(hwnd==GetParent(def)||hwnd==prog));
+  }
  }
 }
